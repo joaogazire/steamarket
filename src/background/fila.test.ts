@@ -138,3 +138,71 @@ describe("fila: limite de pendentes", () => {
     await Promise.all(todas);
   });
 });
+
+describe("fila: prioridade alta (venda) passa na frente dos históricos", () => {
+  it("alta entra antes das normais pendentes, FIFO entre altas; a que já roda não é interrompida", async () => {
+    const r = relogio();
+    const fila = criarFila({ ...r, pausaMs: 3000 });
+    const ordem: string[] = [];
+    let ativas = 0;
+    let maxAtivas = 0;
+    const t = (n: string) => async () => {
+      ativas++;
+      maxAtivas = Math.max(maxAtivas, ativas);
+      await Promise.resolve();
+      ordem.push(n);
+      ativas--;
+    };
+    const ps = [
+      fila.enfileirar(t("h1"), "g", "normal"),
+      fila.enfileirar(t("h2"), "g"),
+      fila.enfileirar(t("h3"), "g", "normal"),
+      fila.enfileirar(t("v1"), "g", "alta"),
+      fila.enfileirar(t("v2"), "g", "alta"),
+    ];
+    await Promise.all(ps);
+    expect(ordem).toEqual(["h1", "v1", "v2", "h2", "h3"]);
+    expect(maxAtivas).toBe(1);
+  });
+
+  it("mantém a pausa de 3 s entre tarefas mesmo com prioridade", async () => {
+    const r = relogio();
+    const fila = criarFila({ ...r, pausaMs: 3000 });
+    const inicios: number[] = [];
+    const t = () => async () => void inicios.push(r.agora());
+    await Promise.all([fila.enfileirar(t()), fila.enfileirar(t()), fila.enfileirar(t(), undefined, "alta")]);
+    expect(inicios[1]! - inicios[0]!).toBeGreaterThanOrEqual(3000);
+    expect(inicios[2]! - inicios[1]!).toBeGreaterThanOrEqual(3000);
+  });
+
+  it("429 numa tarefa alta recua e tenta de novo antes das normais", async () => {
+    const r = relogio();
+    const fila = criarFila({ ...r, pausaMs: 3000 });
+    const ordem: string[] = [];
+    let falhou = false;
+    const ps = [
+      fila.enfileirar(async () => void ordem.push("h1")),
+      fila.enfileirar(async () => void ordem.push("h2")),
+      fila.enfileirar(async () => {
+        if (!falhou) {
+          falhou = true;
+          throw new ErroLimite();
+        }
+        ordem.push("v1");
+      }, undefined, "alta"),
+    ];
+    await Promise.all(ps);
+    expect(ordem).toEqual(["h1", "v1", "h2"]);
+    expect(r.esperas).toContain(3000);
+  });
+
+  it("cancelar por grupo também tira as de prioridade alta", async () => {
+    const r = relogio();
+    const fila = criarFila({ ...r, pausaMs: 3000 });
+    const p1 = fila.enfileirar(async () => 1, "a");
+    const p2 = fila.enfileirar(async () => 2, "b", "alta");
+    fila.cancelar("b");
+    await expect(p2).rejects.toBeInstanceOf(ErroCancelado);
+    await expect(p1).resolves.toBe(1);
+  });
+});

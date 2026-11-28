@@ -3,7 +3,7 @@ import type { Ativo, Ponto } from "../core/tipos.ts";
 import { ErroFormato, ErroRede, ErroSessao, type Ordens, type PaginaAnuncios, type VisaoGeral } from "../steam/cliente.ts";
 import type { Cache } from "./cache.ts";
 import { APP_COM_TABELA, centavosPara, type TabelaMassa } from "./precos-massa.ts";
-import { ErroCancelado, ErroLimite, type Fila } from "./fila.ts";
+import { ErroCancelado, ErroLimite, type Fila, type Prioridade } from "./fila.ts";
 
 export interface Steam {
   inventario(steamid: string, appid: string, contextid: string): Promise<Ativo[]>;
@@ -46,8 +46,8 @@ const CINCO_MIN = 300_000;
 const DEZ_MIN = 600_000;
 const MAX_PAGINAS_ANUNCIOS = 10;
 const SEIS_HORAS = 6 * HORA;
-/** Histórico de preços: a coluna ÚLTIMAS (vendas das últimas 24 h) fica errada com dado de 12 h atrás. */
-const VALIDADE_HISTORICO = HORA;
+/** Histórico de preços: 24 h (pricehistory é o pedido mais lento; a coluna ÚLTIMAS aceita até um dia de atraso). */
+const VALIDADE_HISTORICO = 24 * HORA;
 /** quanto a tabela fica só na memória antes de reler o IndexedDB (que respeita as 6 h) */
 const MEMORIA_TABELA = HORA;
 const MAX_NOMES = 5000;
@@ -135,10 +135,11 @@ export function criarRoteador({ fila, cache, steam, precosMassa, agora = Date.no
     grupoId: string,
     buscar: () => Promise<T>,
     valido: (v: unknown) => boolean = () => true,
+    prioridade: Prioridade = "normal",
   ): Promise<T> {
     const guardado = await cache.obter<T>(chave, ttlMs);
     if (guardado !== undefined && valido(guardado)) return guardado;
-    const valor = await fila.enfileirar(buscar, grupoId);
+    const valor = await fila.enfileirar(buscar, grupoId, prioridade);
     if (!valido(valor)) throw new ErroFormato(`valor fora do formato (${chave.split(":")[0]})`);
     await cache.guardar(chave, valor);
     return valor;
@@ -174,10 +175,13 @@ export function criarRoteador({ fila, cache, steam, precosMassa, agora = Date.no
           }
           return { ok: true, dados: itens };
         }
-        const obterHistorico = () => via(`hist:${m.appid}:${m.nome}`, VALIDADE_HISTORICO, m.grupoId, () => steam.historico(m.appid, m.nome));
-        if (m.tipo === "historico") return { ok: true, dados: await obterHistorico() };
-        const visao = await via(`vis:${m.appid}:${m.moeda}:${m.nome}`, CINCO_MIN, m.grupoId, () => steam.visaoGeral(m.appid, m.nome, m.moeda));
-        const historico = await obterHistorico();
+        const obterHistorico = (p: Prioridade) =>
+          via(`hist:${m.appid}:${m.nome}`, VALIDADE_HISTORICO, m.grupoId, () => steam.historico(m.appid, m.nome), undefined, p);
+        if (m.tipo === "historico") return { ok: true, dados: await obterHistorico("normal") };
+        // "preco" confere o anúncio antes de vender: passa na frente dos históricos pendentes
+        const ALTA: Prioridade = "alta";
+        const visao = await via(`vis:${m.appid}:${m.moeda}:${m.nome}`, CINCO_MIN, m.grupoId, () => steam.visaoGeral(m.appid, m.nome, m.moeda), undefined, ALTA);
+        const historico = await obterHistorico(ALTA);
         // Ordens de compra são opcionais: a página de listagem da Steam nem sempre entrega o item_nameid
         // (302/429 na captura real). Sessão expirada e cancelamento continuam sendo erros.
         let ordens: Ordens = { maiorOrdemCompra: null, menorAnuncio: null };
@@ -189,8 +193,9 @@ export function criarRoteador({ fila, cache, steam, precosMassa, agora = Date.no
             m.grupoId,
             () => steam.itemNameId(m.appid, m.nome),
             (v) => typeof v === "string" && /^\d{1,15}$/.test(v),
+            ALTA,
           );
-          ordens = await via(`ord:${m.pais}:${m.moeda}:${nameId}`, CINCO_MIN, m.grupoId, () => steam.ordens(nameId, m.moeda, m.pais));
+          ordens = await via(`ord:${m.pais}:${m.moeda}:${nameId}`, CINCO_MIN, m.grupoId, () => steam.ordens(nameId, m.moeda, m.pais), undefined, ALTA);
         } catch (e) {
           if (e instanceof ErroSessao || e instanceof ErroCancelado) throw e;
           await cache.guardar(semNameId, true); // não insistir na página de listagem por um tempo

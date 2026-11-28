@@ -95,7 +95,7 @@ describe("roteador: erros viram mensagens da interface", () => {
 describe("roteador: cancelar por grupo (troca de jogo)", () => {
   it("repassa o cancelamento à fila", async () => {
     const fila = filaDireta();
-    const r = criarRoteador({ fila, cache: cacheMemoria(), steam: steamOk() });
+    const r = criarRoteador({ fila: fila as never, cache: cacheMemoria(), steam: steamOk() });
     expect(await r.tratar({ tipo: "cancelar", grupoId: "g1" })).toEqual({ ok: true, dados: null });
     expect(fila.cancelar).toHaveBeenCalledWith("g1");
   });
@@ -299,19 +299,35 @@ describe("roteador: preços em massa (csgotrader)", () => {
   });
 });
 
-describe("roteador: histórico guardado por 1 h (ÚLTIMAS desatualizada com 12 h, teste real 14/11)", () => {
-  it("não pede o histórico de novo antes de 1 h, e pede depois", async () => {
+describe("roteador: histórico guardado por 24 h (pricehistory é o pedido mais lento)", () => {
+  it("não pede o histórico de novo antes de 24 h, e pede depois", async () => {
     let agora = 0;
     const steam = steamOk();
     const r = criarRoteador({ fila: filaDireta(), cache: cacheMemoria(() => agora), steam });
     const h = { tipo: "historico", appid: "730", nome: "Caixa", grupoId: "g1" };
     await r.tratar(h);
-    agora += 50 * 60_000;
+    agora += 23 * 3_600_000;
     await r.tratar(h);
     expect(steam.historico).toHaveBeenCalledTimes(1);
-    agora += 11 * 60_000;
+    agora += 61 * 60_000;
     await r.tratar(h);
     expect(steam.historico).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("roteador: prioridade na fila", () => {
+  it("tipo preco enfileira visão, histórico, item_nameid e ordens com prioridade alta", async () => {
+    const fila = { enfileirar: vi.fn(<T,>(t: () => Promise<T>) => t()), cancelar: vi.fn() };
+    const r = criarRoteador({ fila: fila as never, cache: cacheMemoria(), steam: steamOk() });
+    expect(await r.tratar(msg)).toMatchObject({ ok: true });
+    expect(fila.enfileirar).toHaveBeenCalledTimes(4);
+    for (const c of fila.enfileirar.mock.calls) expect(c.slice(1)).toEqual(["g1", "alta"]);
+  });
+  it("tipo historico enfileira com prioridade normal", async () => {
+    const fila = { enfileirar: vi.fn(<T,>(t: () => Promise<T>) => t()), cancelar: vi.fn() };
+    const r = criarRoteador({ fila: fila as never, cache: cacheMemoria(), steam: steamOk() });
+    await r.tratar({ tipo: "historico", appid: "730", nome: "Caixa", grupoId: "g1" });
+    expect(fila.enfileirar).toHaveBeenCalledWith(expect.any(Function), "g1", "normal");
   });
 });
 

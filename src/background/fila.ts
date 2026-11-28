@@ -22,8 +22,11 @@ export interface OpcoesFila {
   aoPausar?: (ms: number) => void;
 }
 
+/** "alta" passa na frente das "normal" pendentes (venda não espera a fila de históricos); FIFO dentro de cada uma. */
+export type Prioridade = "alta" | "normal";
+
 export interface Fila {
-  enfileirar<T>(tarefa: () => Promise<T>, grupoId?: string): Promise<T>;
+  enfileirar<T>(tarefa: () => Promise<T>, grupoId?: string, prioridade?: Prioridade): Promise<T>;
   cancelar(grupoId: string): void;
 }
 
@@ -34,6 +37,7 @@ const MAX_NA_FILA = 200;
 interface Item {
   tarefa: () => Promise<unknown>;
   grupoId: string | undefined;
+  prioridade: Prioridade;
   ok: (v: unknown) => void;
   falha: (e: unknown) => void;
 }
@@ -80,10 +84,14 @@ export function criarFila(op: OpcoesFila = {}): Fila {
   }
 
   return {
-    enfileirar<T>(tarefa: () => Promise<T>, grupoId?: string): Promise<T> {
+    enfileirar<T>(tarefa: () => Promise<T>, grupoId?: string, prioridade: Prioridade = "normal"): Promise<T> {
       if (pendentes.length + (rodando ? 1 : 0) >= MAX_NA_FILA) return Promise.reject(new ErroLimite());
       return new Promise<T>((ok, falha) => {
-        pendentes.push({ tarefa, grupoId, ok: ok as (v: unknown) => void, falha });
+        const item: Item = { tarefa, grupoId, prioridade, ok: ok as (v: unknown) => void, falha };
+        // alta: depois das altas já esperando, antes da primeira normal
+        const i = prioridade === "alta" ? pendentes.findIndex((x) => x.prioridade !== "alta") : -1;
+        if (i < 0) pendentes.push(item);
+        else pendentes.splice(i, 0, item);
         void drenar();
       });
     },
