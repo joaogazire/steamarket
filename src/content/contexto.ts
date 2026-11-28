@@ -53,3 +53,30 @@ export function lerAppDaPagina(doc: Document, hash: string): { appid: string; co
   const aba = doc.querySelector("a.games_list_tab.active[href^='#']");
   return aba ? lerAppDoHash(new URL(aba.getAttribute("href") ?? "", "https://x.invalid/").hash) : null;
 }
+
+/**
+ * Contexto da página nova do mercado (app React, nov/2026), que não tem mais g_steamID/g_sessionID/g_rgWalletInfo:
+ * steamid e país no `UserConfig`, moeda da carteira no `queryData` do SSR, sessão no cookie `sessionid`.
+ * As taxas não vêm na página: usa a regra padrão da Steam (5% + 10%, mínimo 1).
+ */
+export function lerContextoMercado(w: Record<string, unknown>, cookie: string): ContextoPagina | null {
+  const u = w.UserConfig as Record<string, unknown> | undefined;
+  const steamid = u?.steamid;
+  const pais = u?.country_code;
+  if (typeof steamid !== "string" || !/^\d{17}$/.test(steamid)) return null;
+  if (typeof pais !== "string" || !/^[A-Z]{2}$/.test(pais)) return null;
+  const sessionid = /(?:^|;\s*)sessionid=([^;]*)/.exec(cookie)?.[1] ?? "";
+  if (!/^[A-Za-z0-9]{1,64}$/.test(sessionid)) return null;
+  const ssr = w.SSR as { renderContext?: { queryData?: unknown } } | undefined;
+  const qd = ssr?.renderContext?.queryData;
+  if (typeof qd !== "string" || qd.length > 20_000_000) return null;
+  let moeda: unknown;
+  try {
+    const dados = JSON.parse(qd) as { queries?: { queryKey?: unknown[]; state?: { data?: { currency_code?: unknown } } }[] };
+    moeda = dados.queries?.find((q) => Array.isArray(q.queryKey) && q.queryKey[0] === "CurrentUserWalletDetails")?.state?.data?.currency_code;
+  } catch {
+    return null;
+  }
+  if (typeof moeda !== "number" || !Number.isInteger(moeda) || moeda <= 0) return null;
+  return { steamid, sessionid, moeda, pais, proprio: true, regra: REGRA_PADRAO };
+}

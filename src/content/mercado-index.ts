@@ -1,7 +1,11 @@
-/** Content script da página /market: sugere, ao lado de PRICE, o preço do perfil de venda escolhido para cada anúncio ativo. */
+/**
+ * Content script do mercado (/market/*). Desde nov/2026 a página é um app React (rota /market/activelistings, trocada
+ * sem recarregar): a extensão espera a hidratação, lê o contexto do UserConfig/SSR/cookie e trabalha sobre o grid de
+ * anúncios sem mover nós do React (colunas = trilhas extras do grid; ordenação = CSS `order`).
+ */
 import type { Resposta } from "../background/roteador.ts";
 import { definirIdioma, idioma, lerIdioma, tx, type Idioma } from "../core/i18n.ts";
-import { acharTituloVendas, montarLogoMercado } from "./logo-mercado.ts";
+import { caixaMercado, montarLogoMercado } from "./logo-mercado.ts";
 import { relistarAnuncio } from "./relistar.ts";
 import { montarTotais, type Totais } from "./totais-mercado.ts";
 import { totalAnunciado, totalSugerido } from "../core/totais-anuncios.ts";
@@ -11,71 +15,138 @@ import { mediaUltimasVendas } from "../core/historico.ts";
 import { lerPerfil, precoPaciente, type Perfil } from "../core/preco-paciente.ts";
 import { menorTotal } from "../core/taxas.ts";
 import type { Ponto } from "../core/tipos.ts";
-import { lerContexto } from "./contexto.ts";
+import { lerContextoMercado } from "./contexto.ts";
 import { ordenarAnuncios, type Direcao } from "../core/ordem-anuncios.ts";
 import { fetchDaPagina } from "./fetch-pagina.ts";
 import { criarCarregador } from "./carregador-historicos.ts";
 import { criarAnel } from "./anel.ts";
-import { paginacaoDaSecao, temMaisPaginas } from "./paginas-anuncios.ts";
-import { chaveDoAnuncio, chaveDoCabecalho, colocarLinhas, escreverMedia, escreverSugestao, escreverVariacao, lerAnuncios, lerLinhasTotais, type LinhaLida, marcarCarregando, marcarSeta, mostrarRelistar, textoRelistar, tornarClicaveis, valoresDaLinha, type AnuncioLinha, type ChaveOrdem } from "./mercado.ts";
+import { chaveDoAnuncio, lerLinhasTotais, type LinhaLida } from "./mercado.ts";
+import {
+  acharGrades,
+  chaveDoCabecalho,
+  dadosDoFiber,
+  escreverMedia,
+  escreverSugestao,
+  escreverVariacao,
+  lerAnuncios as lerAnunciosDaGrade,
+  marcarCarregando,
+  marcarSeta,
+  mostrarRelistar,
+  ordenarLinhas,
+  prepararGrade,
+  rotuloDoCabecalho,
+  textoRelistar,
+  tornarClicaveis,
+  valoresDaLinha,
+  type AnuncioLinha,
+  type ChaveOrdem,
+  type DadosFiber,
+} from "./grade-mercado.ts";
 
 /** Só carteira BRL (7), como no resto da extensão. */
 const MOEDA_SUPORTADA = 7;
 const GRUPO = "mercado";
+const MAX_PAGINAS = 20;
+
+type Pagina = Record<string, unknown>;
+const janelaDaPagina = (): Pagina | undefined => (window as unknown as { wrappedJSObject?: Pagina }).wrappedJSObject ?? (window as unknown as Pagina);
+
+/**
+ * Dados do React da linha (listingid, preços, criação, seção). No Firefox as propriedades `__reactFiber$…` só aparecem
+ * pelo wrappedJSObject (Xray); tudo que vem de lá é validado em `dadosDoFiber`.
+ */
+function lerReact(row: HTMLElement): DadosFiber | null {
+  const w = (row as unknown as { wrappedJSObject?: Record<string, unknown> }).wrappedJSObject ?? (row as unknown as Record<string, unknown>);
+  const k = Object.keys(w).find((x) => x.startsWith("__reactFiber$"));
+  let f = (k ? w[k] : null) as { memoizedProps?: unknown; return?: unknown } | null;
+  let listing: unknown = null;
+  for (let i = 0; i < 40 && f && typeof f === "object"; i++) {
+    const p = f.memoizedProps as Record<string, unknown> | null | undefined;
+    if (p && typeof p === "object") {
+      if (listing === null && "activeListing" in p) listing = p.activeListing;
+      if (typeof p.category === "string") return dadosDoFiber(listing, p.category);
+    }
+    f = f.return as typeof f;
+  }
+  return dadosDoFiber(listing, null);
+}
+
+const lerAnuncios = (): AnuncioLinha[] => lerAnunciosDaGrade(document, lerReact);
+
+async function esperarHidratacao(): Promise<boolean> {
+  for (let i = 0; i < 120; i++) {
+    const ssr = janelaDaPagina()?.SSR as { hydrated?: unknown } | undefined;
+    if (ssr?.hydrated === true) return true;
+    await new Promise((ok) => setTimeout(ok, 250));
+  }
+  return false;
+}
 
 async function principal(): Promise<void> {
-  const pagina = (window as unknown as { wrappedJSObject?: Record<string, unknown> }).wrappedJSObject;
-  const ctx = pagina ? lerContexto(pagina) : null;
+  if (!(await esperarHidratacao())) return; // mexer antes faz a hidratação do React falhar (ou apagar o que entrou)
+  const pagina = janelaDaPagina();
+  const ctx = pagina ? lerContextoMercado(pagina, document.cookie) : null;
   if (!ctx || ctx.moeda !== MOEDA_SUPORTADA) return;
   const enviar = (m: unknown) => browser.runtime.sendMessage(m) as Promise<Resposta>;
 
-  let perfil: Perfil = lerPerfil(undefined);
   // armazenamento indisponível (janela privada, perfil corrompido): segue com os padrões, como no inventário
   const salvo: Record<string, unknown> = await browser.storage.local.get(["perfil", "idioma", "semTrava"]).catch(() => ({}));
-  perfil = lerPerfil(salvo.perfil);
+  let perfil: Perfil = lerPerfil(salvo.perfil);
   let semTrava = salvo.semTrava === true;
   definirIdioma(lerIdioma(salvo.idioma, browser.i18n.getUILanguage()));
   const nomePerfil = (): string => ({ rapido: tx().perfilRapido, paciente: tx().perfilPaciente, maximo: tx().perfilMaximo })[perfil];
 
   /** histórico (ou null: sem histórico / erro) de cada item, pela chave appid:nome */
   const historicos = new Map<string, Ponto[] | null>();
-  const chave = (a: AnuncioLinha) => `${a.appid}:${a.nome}`;
-  let anuncios: AnuncioLinha[] = [];
+  const chave = (a: { appid: string; nome: string }) => `${a.appid}:${a.nome}`;
+
+  const sugestaoDe = (h: Ponto[] | null | undefined, p: Perfil = perfil) => {
+    const s = h ? precoPaciente(h, Date.now(), p) : null;
+    // o mínimo da Steam vale: abaixo dele a venda é recusada
+    return s ? { preco: Math.max(s.preco, menorTotal(ctx.regra)), base: s.base, q: s.q } : null;
+  };
 
   function desenhar(a: AnuncioLinha): void {
     const h = historicos.get(chave(a));
     if (h === undefined) return;
-    const s = h ? precoPaciente(h, Date.now(), perfil) : null;
-    // o mínimo da Steam vale: abaixo dele a venda é recusada
-    const sug = s ? { preco: Math.max(s.preco, menorTotal(ctx!.regra)), base: s.base } : null;
+    const sug = sugestaoDe(h);
     escreverSugestao(document, a, sug, nomePerfil(), ctx!.regra);
     const media = h ? mediaUltimasVendas(h, Date.now()) : null;
     escreverMedia(document, a, media);
     escreverVariacao(document, a, a.preco, media?.preco ?? null);
-    // Relistar só no "My sell listings" (a seção de aguardando confirmação não tem esse caminho)
-    // o botão guarda o primeiro callback: relistar recalcula preço e q pelo perfil atual na hora do clique
-    if (secaoVendas()?.contains(a.row)) mostrarRelistar(document, a.row, sug?.preco ?? null, (ok) => ok && void relistar(a));
+    // Relistar só nos anúncios ativos (aguardando confirmação/em espera não têm esse caminho) e com o id do anúncio
+    if (a.secao === "active" && a.listingId) mostrarRelistar(document, a.row, sug?.preco ?? null, (ok) => ok && void relistar(a));
   }
 
-  const secaoVendas = (): Element | null => {
-    const t = acharTituloVendas(document);
-    return t?.closest(".my_listing_section, .market_home_listing_table, .market_content_block") ?? null;
-  };
+  const daPagina = (window as unknown as { content?: { fetch?: typeof fetch } }).content;
+  const fetchPagina = fetchDaPagina((u, i) => (daPagina?.fetch ? daPagina.fetch(u, i) : fetch(u, i)));
 
-  const daPaginaR = (window as unknown as { content?: { fetch?: typeof fetch } }).content;
-  const fetchR = fetchDaPagina((u, i) => (daPaginaR?.fetch ? daPaginaR.fetch(u, i) : fetch(u, i)));
+  /** Páginas de /market/mylistings (JSON com o HTML antigo); `aCada` devolve true para parar. Erro de rede/formato lança. */
+  async function porPaginasDeAnuncios(aCada: (doc: Document) => boolean): Promise<void> {
+    let total = Infinity;
+    for (let i = 0; i < MAX_PAGINAS && i * 100 < total; i++) {
+      const r = await fetchPagina(`/market/mylistings/?start=${i * 100}&count=100`, { credentials: "include" });
+      if (!r.ok) throw new Error(`mylistings ${r.status}`);
+      const d = (await r.json()) as { success?: unknown; total_count?: unknown; results_html?: unknown };
+      if (d.success !== true && d.success !== 1) throw new Error("mylistings sem success");
+      total = Number(d.total_count);
+      if (!Number.isSafeInteger(total) || total < 0) throw new Error("mylistings sem total_count");
+      const html = typeof d.results_html === "string" && d.results_html.length <= 5_000_000 ? d.results_html : "";
+      if (aCada(new DOMParser().parseFromString(html, "text/html"))) return;
+    }
+  }
+
   let relistando = false;
   /** Remove o anúncio e lista o item de novo pelo preço sugerido (um por vez). */
   async function relistar(a: AnuncioLinha): Promise<void> {
-    if (relistando) return;
-    const listingId = /^mylisting_(\d{1,25})$/.exec(a.row.id)?.[1];
-    // preço recalculado agora, do histórico guardado no content script: nem do DOM (a página pode reescrever data-sug)
-    // nem do cache do total (pode ter horas; o botão mostra o cálculo de agora)
+    if (relistando || !a.listingId) return;
+    const listingId = a.listingId;
+    // preço recalculado agora, do histórico guardado no content script (nem do DOM, nem do cache do total)
     const h = historicos.get(chave(a));
-    const s = h ? precoPaciente(h, Date.now(), perfil) : null;
-    const preco = s ? Math.max(s.preco, menorTotal(ctx!.regra)) : null;
+    const s = sugestaoDe(h);
+    const preco = s?.preco ?? null;
     const q = s?.q ?? 0.5;
-    if (!listingId || preco === null || !Number.isSafeInteger(preco) || preco <= 0) return;
+    if (preco === null || !Number.isSafeInteger(preco) || preco <= 0) return;
     relistando = true;
     textoRelistar(a.row, "…", true);
     const ctxVenda = { sessionid: ctx!.sessionid, steamid: ctx!.steamid };
@@ -90,28 +161,18 @@ async function principal(): Promise<void> {
             if (!resp.ok) throw new Error(resp.mensagem ?? resp.erro ?? tx().erroInterno);
             return (resp.dados as DadosPreco).visao.menorAnuncio;
           },
-          remover: (id) => removerAnuncio(fetchR, ctxVenda, id),
-          inventario: () => inventarioDe(fetchR, ctx!.steamid, a.appid, contextid),
-          vender: (ativo, liquido) => vender(fetchR, ctxVenda, ativo, liquido),
+          remover: (id) => removerAnuncio(fetchPagina, ctxVenda, id),
+          inventario: () => inventarioDe(fetchPagina, ctx!.steamid, a.appid, contextid),
+          vender: (ativo, liquido) => vender(fetchPagina, ctxVenda, ativo, liquido),
           esperar: (ms) => new Promise((ok) => setTimeout(ok, ms)),
           anuncio: async (id) => {
-            // procura o anúncio em todas as páginas de /market/mylistings; erro de rede/formato aborta o relistar
-            let total = Infinity;
-            for (let i = 0; i < MAX_PAGINAS && i * 100 < total; i++) {
-              const r = await fetchPagina(`/market/mylistings/?start=${i * 100}&count=100`, { credentials: "include" });
-              if (!r.ok) throw new Error(`mylistings ${r.status}`);
-              const d = (await r.json()) as { success?: unknown; total_count?: unknown; results_html?: unknown };
-              if (d.success !== true && d.success !== 1) throw new Error("mylistings sem success");
-              total = Number(d.total_count);
-              if (!Number.isSafeInteger(total) || total < 0) throw new Error("mylistings sem total_count");
-              const html = typeof d.results_html === "string" && d.results_html.length <= 5_000_000 ? d.results_html : "";
-              const k = chaveDoAnuncio(new DOMParser().parseFromString(html, "text/html"), id);
-              if (k) return k;
-            }
-            return null;
+            // confere o anúncio em todas as páginas de /market/mylistings; erro de rede/formato aborta o relistar
+            let k: string | null = null;
+            await porPaginasDeAnuncios((doc) => (k = chaveDoAnuncio(doc, id)) !== null);
+            return k;
           },
         },
-        { listingId, appid: a.appid, nome: a.nome, preco, fonte: q > 0.5 ? "ajustado" : "steam", meuPreco: a.preco, mediana: h ? (precoPaciente(h, Date.now(), "rapido")?.preco ?? null) : null },
+        { listingId, appid: a.appid, nome: a.nome, preco, fonte: q > 0.5 ? "ajustado" : "steam", meuPreco: a.preco, mediana: sugestaoDe(h, "rapido")?.preco ?? null },
       );
       const b = a.row.querySelector<HTMLElement>(".sv-relistar");
       if (r.ok) {
@@ -121,11 +182,7 @@ async function principal(): Promise<void> {
       } else {
         textoRelistar(a.row, r.removido ? "!" : null, !!r.removido);
         if (b) b.title = r.motivo;
-        const aviso = document.createElement("div");
-        aviso.textContent = r.motivo;
-        aviso.style.cssText = "color:#e8a33d;font-size:12px;padding:4px 12px;";
-        a.row.after(aviso);
-        window.setTimeout(() => aviso.remove(), 20_000);
+        avisar(a.row, r.motivo);
         if (r.removido) a.row.style.opacity = ".55";
       }
     } finally {
@@ -133,59 +190,70 @@ async function principal(): Promise<void> {
     }
   }
 
+  /** Aviso temporário dentro da linha (ocupa a largura toda do subgrid, embaixo); nunca como irmão de nós do React. */
+  function avisar(row: HTMLElement, texto: string): void {
+    const aviso = document.createElement("div");
+    aviso.textContent = texto;
+    aviso.style.cssText = "grid-column:1/-1;color:#e8a33d;font-size:12px;padding:4px 12px;";
+    row.append(aviso);
+    window.setTimeout(() => aviso.remove(), 20_000);
+  }
+
   /** true quando a Steam respondeu sem sessão ou limitou seguido demais: não insistir */
   let limitou = false;
   let aoProgresso: ((feitos: number, total: number) => void) | null = null;
+  const progresso = (linhas: AnuncioLinha[]) => {
+    if (!aoProgresso) return;
+    const chaves = new Set(linhas.map(chave));
+    aoProgresso([...chaves].filter((c) => historicos.has(c)).length, chaves.size);
+  };
 
   /** Pinta as linhas na tela: "…" enquanto carrega, o resultado quando já tem. */
   function pintarPagina(): void {
-    anuncios = lerAnuncios(document);
+    const anuncios = lerAnuncios();
+    for (const g of acharGrades(document)) prepararGrade(g);
     tornarClicaveis(document);
-    if (aoProgresso) {
-      const chaves = new Set(anuncios.map(chave));
-      aoProgresso([...chaves].filter((c) => historicos.has(c)).length, chaves.size);
-    }
+    progresso(anuncios);
     for (const a of anuncios) {
-      if (!a.row.querySelector(".sv-merc-cel")) marcarCarregando(document, a, nomePerfil());
-      a.row.dataset.svVisto = "1"; // linha já tratada: o observador não recomeça a fila por ela (mesmo sem célula)
+      if (!a.row.querySelector(":scope > .sv-merc-cel")) marcarCarregando(document, a, nomePerfil());
+      a.row.dataset.svVisto = "1"; // linha já tratada: o observador não recomeça a fila por ela
       if (historicos.has(chave(a))) desenhar(a);
     }
+    tornarClicaveis(document);
   }
 
-  // Uma fila só para a tela e para o total de todas as páginas (antes eram duas, que pediam o mesmo item em paralelo).
+  // Uma fila só para a tela e para o total de todas as páginas.
   const carregador = criarCarregador({
     pedir: (p) => enviar({ tipo: "historico", appid: p.appid, nome: p.nome, grupoId: GRUPO }),
     esperar: (ms) => new Promise((ok) => window.setTimeout(ok, ms)),
     tem: (k) => historicos.has(k),
-    chavesDaPagina: () => lerAnuncios(document).map(chave),
+    chavesDaPagina: () => lerAnuncios().map(chave),
     chavesTodas: () => linhasTodas.map((l) => l.chave).filter((k): k is string => k !== null),
     aoCarregar: (k, h) => {
       historicos.set(k, h);
       // só a linha do item que chegou (redesenhar a tela toda a cada item custava O(n²))
-      const linhas = lerAnuncios(document);
+      const linhas = lerAnuncios();
       for (const a of linhas) if (chave(a) === k) desenhar(a);
-      if (aoProgresso) {
-        const chaves = new Set(linhas.map(chave));
-        aoProgresso([...chaves].filter((c) => historicos.has(c)).length, chaves.size);
-      }
+      progresso(linhas);
       atualizarTotais();
     },
     aoParar: () => {
       // o que falta fica sem sugestão em vez de insistir
       limitou = true;
-      for (const a of lerAnuncios(document)) if (!historicos.has(chave(a))) escreverSugestao(document, a, null, nomePerfil(), ctx!.regra);
+      for (const a of lerAnuncios()) if (!historicos.has(chave(a))) escreverSugestao(document, a, null, nomePerfil(), ctx!.regra);
     },
   });
   const carregar = async (): Promise<void> => {
     pintarPagina(); // linhas novas ganham "…" já, mesmo com a fila andando
     await carregador.rodar();
     pintarPagina();
+    // linhas trazidas pelo scroll entram na ordem sem sugestão (fim); com os históricos chegados, reordena
+    if (ordem?.chave === "sugerido") aplicarOrdem();
   };
 
-  // ---- total de todos os anúncios (todas as páginas) ----
+  // ---- total de todos os anúncios (todas as páginas de /market/mylistings) ----
   let linhasTodas: LinhaLida[] = [];
   let totais: Totais | null = null;
-  /** preço sugerido (já com o mínimo da Steam) de um item pelo histórico; null = sem histórico ou ainda não carregou */
   /** sugerido por item e perfil, calculado uma vez (o total refaz a soma a cada item que chega) */
   const sugeridos = new Map<string, number | null>();
   function sugeridoDe(k: string | null): number | null {
@@ -195,8 +263,7 @@ async function principal(): Promise<void> {
     const mk = `${perfil}|${k}`;
     const guardado = sugeridos.get(mk);
     if (guardado !== undefined) return guardado;
-    const s = h ? precoPaciente(h, Date.now(), perfil) : null;
-    const v = s ? Math.max(s.preco, menorTotal(ctx!.regra)) : null;
+    const v = sugestaoDe(h)?.preco ?? null;
     sugeridos.set(mk, v);
     return v;
   }
@@ -212,115 +279,109 @@ async function principal(): Promise<void> {
     });
   }
 
-
-  // ---- ordenar por PRICE, LISTED ON ou pela coluna do perfil, em todas as páginas ----
-  const daPagina = (window as unknown as { content?: { fetch?: typeof fetch } }).content;
-  const fetchPagina = fetchDaPagina((u, i) => (daPagina?.fetch ? daPagina.fetch(u, i) : fetch(u, i)));
-  const MAX_PAGINAS = 20;
-  const sel = ".market_listing_row[id^='mylisting_']";
-  let ordem: { chave: ChaveOrdem; dir: Direcao; secao: Element } | null = null;
-  let ocupado = false;
-
-  const secaoDe = (cab: Element): Element | null => cab.closest(".my_listing_section, .market_home_listing_table, .market_content_block") ?? cab.parentElement;
-  const ehVendas = (secao: Element): boolean => secaoVendas() === secao;
-  const temPaginas = (secao: Element): boolean => temMaisPaginas(document, secao, ehVendas(secao));
-
-  /** Busca as demais páginas em /market/mylistings e devolve as linhas da seção (as que já estão na página são reaproveitadas). */
-  async function todasAsLinhas(secao: Element): Promise<HTMLElement[]> {
-    const atuais = [...secao.querySelectorAll<HTMLElement>(sel)];
-    if (!temPaginas(secao)) return atuais;
-    const vistos = new Map(atuais.map((r) => [r.id, r]));
-    let total = Infinity;
-    for (let i = 0; i < MAX_PAGINAS && i * 100 < total; i++) {
-      const r = await fetchPagina(`/market/mylistings/?start=${i * 100}&count=100`, { credentials: "include" });
-      if (!r.ok) throw new Error(`mylistings ${r.status}`);
-      const d = (await r.json()) as { success?: unknown; total_count?: unknown; results_html?: unknown };
-      if (d.success !== true && d.success !== 1) throw new Error("mylistings sem success");
-      total = Number(d.total_count);
-      if (!Number.isSafeInteger(total) || total < 0) throw new Error("mylistings sem total_count");
-      const html = typeof d.results_html === "string" && d.results_html.length <= 5_000_000 ? d.results_html : "";
-      const docNovo = new DOMParser().parseFromString(html, "text/html");
-      for (const novo of docNovo.querySelectorAll<HTMLElement>(sel)) {
-        if (vistos.has(novo.id)) continue;
-        if (document.getElementById(novo.id)) continue; // já existe em outra seção (ex.: aguardando confirmação)
-        vistos.set(novo.id, document.adoptNode(novo));
-      }
+  let linhasTodasPedidas = false;
+  /** Lê todos os anúncios só para somar; erro aqui só deixa os totais de fora. */
+  async function carregarLinhasTodas(): Promise<void> {
+    if (linhasTodasPedidas) return;
+    linhasTodasPedidas = true;
+    try {
+      const todas: LinhaLida[] = [];
+      await porPaginasDeAnuncios((doc) => {
+        todas.push(...lerLinhasTotais(doc));
+        return false;
+      });
+      linhasTodas = todas;
+      atualizarTotais();
+      mostrarOrdem();
+      await carregar(); // a fila faz os da tela primeiro e depois os das outras páginas
+    } catch {
+      /* sem totais */
     }
-    return [...vistos.values()];
   }
 
-  const NOME_CHAVE = (c: ChaveOrdem): string => (c === "preco" ? "PRICE" : c === "data" ? "LISTED ON" : nomePerfil());
+  // ---- ordenar por preço, data ou pela coluna do perfil (só as linhas já carregadas pelo scroll da Steam) ----
+  let ordem: { chave: ChaveOrdem; dir: Direcao } | null = null;
+  let ocupado = false;
+  const NOME_CHAVE = (c: ChaveOrdem): string => rotuloDoCabecalho(document, c) ?? nomePerfil();
 
-  function barra(secao: Element, texto: string, voltar: boolean, progresso?: { feitos: number; total: number }): void {
-    let b = secao.querySelector<HTMLElement>(".sv-merc-barra");
+  function status(texto: string | null, prog?: { feitos: number; total: number }): void {
+    const caixa = caixaMercado(document);
+    if (!caixa) return;
+    let b = caixa.querySelector<HTMLElement>(":scope > .sv-merc-barra");
+    if (texto === null) {
+      b?.remove();
+      return;
+    }
     if (!b) {
       b = document.createElement("div");
       b.className = "sv-merc-barra";
-      b.style.cssText = "padding:6px 12px;font-size:12px;color:#8f98a0;display:flex;gap:12px;align-items:center;";
-      secao.querySelector(".market_listing_table_header")?.after(b);
+      b.style.cssText = "flex-basis:100%;display:flex;gap:10px;align-items:center;justify-content:flex-end;font-size:12px;color:#8f98a0;";
+      caixa.append(b);
     }
     b.replaceChildren(document.createTextNode(texto));
-    if (progresso) {
+    if (prog) {
       const anel = criarAnel(document);
-      anel.definir(progresso.feitos, progresso.total);
+      anel.definir(prog.feitos, prog.total);
       b.prepend(anel.el);
     }
-    if (voltar) {
+    if (ordem) {
       const v = document.createElement("a");
       v.href = "#";
       v.textContent = tx().ordenarVoltar;
       v.style.cssText = "color:#66c0f4;cursor:pointer;";
       v.addEventListener("click", (e) => {
         e.preventDefault();
-        location.reload();
+        desfazerOrdem();
       });
       b.append(v);
     }
   }
 
-  function aplicarOrdem(): void {
+  function mostrarOrdem(): void {
     if (!ordem) return;
-    const { chave: c, dir, secao } = ordem;
-    const linhas = [...secao.querySelectorAll<HTMLElement>(sel)];
-    const container = linhas[0]?.parentElement;
-    if (!container) return;
-    const agora = Date.now();
-    colocarLinhas(container, ordenarAnuncios(linhas, (r) => valoresDaLinha(r, agora)[c], dir));
-    marcarSeta(document, c, dir);
-    barra(secao, `${tx().ordenadoPor} ${NOME_CHAVE(c)} ${dir === "asc" ? "▲" : "▼"} · ${linhas.length}`, true);
+    const n = lerAnuncios().filter((a) => a.secao !== "pendingconfirmation" && a.secao !== "onhold").length;
+    const total = linhasTodas.length;
+    const parcial = total > n ? ` · ${tx().ordenarParcial(n, total)}` : ` · ${n}`;
+    status(`${tx().ordenadoPor} ${NOME_CHAVE(ordem.chave)} ${ordem.dir === "asc" ? "▲" : "▼"}${parcial}`);
   }
 
-  async function ordenarPor(c: ChaveOrdem, secao: Element): Promise<void> {
+  function aplicarOrdem(): void {
+    if (!ordem) return;
+    const { chave: c, dir } = ordem;
+    const todas = lerAnuncios();
+    for (const g of acharGrades(document)) {
+      const linhas = todas.filter((a) => a.row.parentElement === g);
+      ordenarLinhas(g, ordenarAnuncios(linhas, (a) => valoresDaLinha(a)[c], dir).map((a) => a.row));
+      for (const a of linhas) a.row.dataset.svOrdenada = "1";
+    }
+    marcarSeta(document, c, dir);
+    mostrarOrdem();
+  }
+
+  function desfazerOrdem(): void {
+    ordem = null;
+    for (const g of acharGrades(document)) for (const c of g.children as HTMLCollectionOf<HTMLElement>) c.style.order = "";
+    marcarSeta(document, null, "asc");
+    status(null);
+  }
+
+  async function ordenarPor(c: ChaveOrdem): Promise<void> {
     if (ocupado) return;
     ocupado = true;
     try {
-      const dir: Direcao = ordem && ordem.chave === c && ordem.secao === secao && ordem.dir === "asc" ? "desc" : "asc";
-      const inicial = [...secao.querySelectorAll<HTMLElement>(sel)];
-      const container = inicial[0]?.parentElement;
-      if (!container) return;
-      if (temPaginas(secao) && !secao.querySelector(".sv-merc-barra[data-completo]")) {
-        barra(secao, tx().ordenarCarregando, false);
-        try {
-          colocarLinhas(container, await todasAsLinhas(secao));
-        } catch {
-          barra(secao, tx().ordenarFalhou, false);
-          return;
-        }
-        for (const p of paginacaoDaSecao(document, secao, ehVendas(secao))) p.style.display = "none"; // todas as linhas já estão na tabela
-        secao.querySelector<HTMLElement>(".sv-merc-barra")?.setAttribute("data-completo", "1");
-      }
+      const dir: Direcao = ordem && ordem.chave === c && ordem.dir === "asc" ? "desc" : "asc";
       if (c === "sugerido") {
-        aoProgresso = (feitos, total) => barra(secao, `${tx().ordenarCalculando}…`, false, { feitos, total });
+        aoProgresso = (feitos, total) => status(`${tx().ordenarCalculando}…`, { feitos, total });
         try {
           for (let i = 0; i < 3; i++) {
             await carregar();
-            if (limitou || lerAnuncios(document).every((a) => historicos.has(chave(a)))) break;
+            if (limitou || lerAnuncios().every((a) => historicos.has(chave(a)))) break;
           }
         } finally {
           aoProgresso = null;
         }
       }
-      ordem = { chave: c, dir, secao };
+      ordem = { chave: c, dir };
       aplicarOrdem();
     } finally {
       ocupado = false;
@@ -330,21 +391,19 @@ async function principal(): Promise<void> {
   document.addEventListener("click", (e) => {
     if (!e.isTrusted) return;
     const c = chaveDoCabecalho(e.target);
-    const cab = e.target instanceof Element ? e.target.closest(".market_listing_table_header") : null;
-    const secao = cab ? secaoDe(cab) : null;
-    if (c && secao && secao.querySelector(sel)) void ordenarPor(c, secao);
+    if (c) void ordenarPor(c);
   });
 
   /** Redesenha as sugestões e a ordem (perfil ou idioma trocado). */
   function redesenhar(): void {
-    for (const a of lerAnuncios(document)) desenhar(a);
-    if (ordem?.chave === "sugerido") aplicarOrdem(); // a coluna do perfil mudou de valores
+    for (const a of lerAnuncios()) desenhar(a);
+    if (ordem?.chave === "sugerido") aplicarOrdem();
+    else if (ordem) mostrarOrdem();
   }
-  // Logo do steamarket à direita de "My sell listings": menu de idioma e perfil.
-  let logoMontado = false;
+
+  // Logo do steamarket à direita das abas: menu de idioma e perfil; os totais ficam ao lado dele.
   const montarLogo = (): void => {
-    if (logoMontado) return;
-    logoMontado =
+    if (!document.getElementById("sv-logo-mercado")) {
       montarLogoMercado(document, {
         atual: idioma,
         aoEscolher: (i: Idioma) => {
@@ -358,52 +417,37 @@ async function principal(): Promise<void> {
           browser.storage.local.set({ perfil: p }).catch(() => undefined);
           redesenhar();
         },
-      }) !== null || document.getElementById("sv-logo-mercado") !== null;
-    if (logoMontado) {
-      totais ??= montarTotais(document);
+      });
+      totais = null; // a caixa é nova (rota trocada): os totais remontam nela
+    }
+    if (document.getElementById("sv-logo-mercado") && !totais) {
+      totais = montarTotais(document);
       atualizarTotais();
+      if (ordem) mostrarOrdem();
     }
   };
 
-  /** Lê todos os anúncios (todas as páginas de /market/mylistings) só para somar; erro aqui só deixa os totais de fora. */
-  async function carregarLinhasTodas(): Promise<void> {
-    try {
-      const todas: LinhaLida[] = [];
-      let total = Infinity;
-      for (let i = 0; i < MAX_PAGINAS && i * 100 < total; i++) {
-        const r = await fetchPagina(`/market/mylistings/?start=${i * 100}&count=100`, { credentials: "include" });
-        if (!r.ok) return;
-        const d = (await r.json()) as { success?: unknown; total_count?: unknown; results_html?: unknown };
-        if (d.success !== true && d.success !== 1) return;
-        total = Number(d.total_count);
-        if (!Number.isSafeInteger(total) || total < 0) return;
-        const html = typeof d.results_html === "string" && d.results_html.length <= 5_000_000 ? d.results_html : "";
-        todas.push(...lerLinhasTotais(new DOMParser().parseFromString(html, "text/html")));
-      }
-      linhasTodas = todas;
-      atualizarTotais();
-      await carregar(); // a fila faz os da tela primeiro e depois os das outras páginas
-    } catch {
-      /* sem totais */
-    }
+  /** Uma passada sobre a página: só faz algo onde há grade de anúncios (a rota muda sem recarregar). */
+  function olhar(): void {
+    if (acharGrades(document).length === 0) return;
+    montarLogo();
+    void carregarLinhasTodas();
+    for (const g of acharGrades(document)) prepararGrade(g); // o React pode ter recriado a grade
+    const novas = lerAnuncios().filter((a) => !a.row.dataset.svVisto);
+    if (ordem && lerAnuncios().some((a) => !a.row.dataset.svOrdenada)) aplicarOrdem(); // o scroll trouxe linhas novas
+    // depois que a Steam limitou de vez, não recomeça a fila a cada mudança da página
+    if (novas.length > 0 && !limitou) void carregar();
+    else if (novas.length > 0) pintarPagina();
   }
 
-  montarLogo();
-  void carregarLinhasTodas();
-  void carregar().then(atualizarTotais);
-  // A Steam troca as linhas ao paginar ou remover um anúncio: olha de novo (sem refazer o que já tem).
+  olhar();
   let timer: number | undefined;
   new MutationObserver(() => {
     window.clearTimeout(timer);
-    timer = window.setTimeout(() => {
-      montarLogo();
-      // depois que a Steam limitou de vez, não recomeça a fila a cada mudança da página
-      // só linhas novas (paginação, ordem): uma linha sem célula possível não faz a fila redesenhar sem parar
-      if (!limitou && lerAnuncios(document).some((a) => !a.row.dataset.svVisto)) void carregar();
-    }, 400);
+    timer = window.setTimeout(olhar, 400);
   }).observe(document.body, { childList: true, subtree: true });
 
-  // Perfil ou idioma trocado no inventário: refaz as sugestões sem pedir de novo.
+  // Perfil, idioma ou trava trocados no inventário: refaz as sugestões sem pedir de novo.
   browser.storage.onChanged.addListener((m, area) => {
     if (area !== "local") return;
     if ("semTrava" in m) semTrava = m.semTrava?.newValue === true;

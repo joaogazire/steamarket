@@ -1,8 +1,8 @@
-/** Total no título de "My sell listings": o que está anunciado (preço do comprador) e quanto cai para o vendedor. */
+/** Totais na caixa do steamarket (barra das abas): o que está anunciado (preço do comprador) e quanto cai para o vendedor. */
 import { tx } from "../core/i18n.ts";
 import type { Total, TotalSugerido } from "../core/totais-anuncios.ts";
 import { reais } from "../core/total.ts";
-import { acharTituloVendas } from "./logo-mercado.ts";
+import { caixaMercado } from "./logo-mercado.ts";
 import { criarAnel } from "./anel.ts";
 
 export interface EstadoTotais {
@@ -41,13 +41,11 @@ function span(doc: Document, texto: string, estilo = ""): HTMLElement {
 }
 
 export function montarTotais(doc: Document): Totais | null {
-  const titulo = acharTituloVendas(doc);
-  if (!titulo) return null;
-  const a = ouCria(doc, titulo, "sv-tot-anunciado", titulo.querySelector("#sv-logo-mercado"), "margin-left:10px;");
-  const sug = ouCria(doc, titulo, "sv-tot-sugerido", titulo.querySelector("#sv-logo-mercado"), "margin-left:auto;");
-  // o chip do steamarket gruda no logo, à direita; o espaço livre fica entre ele e o total anunciado
-  const logo = titulo.querySelector<HTMLElement>("#sv-logo-mercado");
-  if (logo) logo.style.marginLeft = "8px";
+  const caixa = caixaMercado(doc);
+  if (!caixa) return null;
+  const logo = caixa.querySelector("#sv-logo-mercado");
+  const a = ouCria(doc, caixa, "sv-tot-anunciado", logo);
+  const sug = ouCria(doc, caixa, "sv-tot-sugerido", logo);
   return {
     atualizar(e) {
       a.replaceChildren(

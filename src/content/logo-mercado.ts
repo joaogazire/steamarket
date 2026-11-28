@@ -1,4 +1,4 @@
-/** Logo do steamarket na página /market, à direita do título "My sell listings": abre o menu de idioma e perfil. */
+/** Logo do steamarket na página /market/activelistings, à direita das abas: abre o menu de idioma e perfil. */
 import icone from "../../icons/icone-32.png";
 import { tx } from "../core/i18n.ts";
 import cssPainel from "./estilo.css";
@@ -6,14 +6,35 @@ import { montarMenuAjustes, type MenuAjustes } from "./ajustes.ts";
 import type { Idioma } from "../core/i18n.ts";
 import type { Perfil } from "../core/preco-paciente.ts";
 
-const SEL_LINHA = ".market_listing_row[id^='mylisting_']";
+/** Link de uma aba do mercado (relativo, como a Steam escreve, ou absoluto). */
+function ehAba(a: Element, nome: string): boolean {
+  const h = a.getAttribute("href") ?? "";
+  return h === nome || /^(?:https:\/\/steamcommunity\.com)?\/market\/([a-z]+)\/?$/.exec(h)?.[1] === nome;
+}
 
-/** O título da seção de anúncios à venda (não a de "aguardando confirmação"). */
-export function acharTituloVendas(doc: Document): HTMLElement | null {
-  const porId = doc.getElementById("my_market_selllistings_number")?.closest<HTMLElement>(".my_market_header, h3, h2");
-  if (porId) return porId;
-  const secoes = [...doc.querySelectorAll<HTMLElement>(".my_listing_section")].filter((s) => s.querySelector(SEL_LINHA));
-  return secoes.at(-1)?.querySelector<HTMLElement>(".my_market_header, h3, h2") ?? null;
+/** A barra das abas de "My Listings" (anúncios ativos + ordens de compra), não o menu de idiomas. */
+export function acharBarraVendas(doc: Document): HTMLElement | null {
+  for (const a of doc.querySelectorAll("a[href]")) {
+    if (!ehAba(a, "activelistings")) continue;
+    const pai = a.parentElement;
+    if (pai && [...pai.children].some((x) => x.tagName === "A" && ehAba(x, "buyorders"))) return pai;
+  }
+  return null;
+}
+
+/** Caixa do steamarket no fim da barra das abas (totais + logo), empurrada para a direita; cria uma vez. */
+export function caixaMercado(doc: Document): HTMLElement | null {
+  const existente = doc.getElementById("sv-barra-mercado");
+  if (existente) return existente;
+  const barra = acharBarraVendas(doc);
+  if (!barra) return null;
+  const caixa = doc.createElement("div");
+  caixa.id = "sv-barra-mercado";
+  caixa.style.cssText = "margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;";
+  barra.style.flexWrap = "wrap";
+  barra.style.alignItems = "center";
+  barra.append(caixa);
+  return caixa;
 }
 
 export interface LogoMercado {
@@ -27,15 +48,11 @@ export function montarLogoMercado(
   op: { atual: () => Idioma; aoEscolher: (i: Idioma) => void; perfil: () => Perfil; aoEscolherPerfil: (p: Perfil) => void; rodape?: string },
 ): LogoMercado | null {
   if (doc.getElementById("sv-logo-mercado")) return null;
-  const titulo = acharTituloVendas(doc);
-  if (!titulo) return null;
+  const caixa = caixaMercado(doc);
+  if (!caixa) return null;
   const el = doc.createElement("span");
   el.id = "sv-logo-mercado";
-  // O título vira uma linha flex: texto, contador e logo no mesmo eixo vertical; o logo vai para a direita.
-  titulo.style.display = "flex";
-  titulo.style.alignItems = "center";
-  titulo.style.gap = ".3em";
-  el.style.cssText = "margin-left:auto;margin-block:-4px;margin-right:4px;";
+  el.style.cssText = "display:inline-flex;";
   const raiz = el.attachShadow({ mode: "closed" }); // o JS da página não alcança o menu
   const estilo = doc.createElement("style");
   estilo.textContent = cssPainel;
@@ -48,7 +65,7 @@ export function montarLogoMercado(
   img.alt = "steamarket";
   logo.append(img);
   raiz.append(estilo, logo);
-  titulo.append(el);
+  caixa.append(el);
   const menu = montarMenuAjustes(logo, raiz, op);
   doc.addEventListener("click", (e) => {
     if (!e.composedPath().includes(el)) menu.fechar();
