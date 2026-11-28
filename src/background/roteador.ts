@@ -17,8 +17,8 @@ export interface Steam {
 export type Mensagem =
   | { tipo: "preco"; appid: string; nome: string; moeda: number; pais: string; grupoId: string }
   | { tipo: "anuncios"; appid: string; grupoId: string }
-  | { tipo: "historico"; appid: string; nome: string; grupoId: string }
-  | { tipo: "inventario"; steamid: string; appid: string; contextid: string; grupoId: string }
+  | { tipo: "historico"; appid: string; nome: string; grupoId: string; prioridade?: "baixa" }
+  | { tipo: "inventario"; steamid: string; appid: string; contextid: string; grupoId: string; prioridade?: "baixa" }
   | { tipo: "precos-massa"; appid: string; nomes: string[]; moeda: number; grupoId: string }
   | { tipo: "cancelar"; grupoId: string };
 
@@ -56,6 +56,8 @@ function validar(m: unknown): Mensagem | null {
   if (!m || typeof m !== "object") return null;
   const x = m as Record<string, unknown>;
   const grupoOk = typeof x.grupoId === "string" && x.grupoId.length > 0 && x.grupoId.length <= 100;
+  // o content script só pode pedir para ir para o fim da fila (busca de fundo), nunca para furá-la
+  if (x.prioridade !== undefined && x.prioridade !== "baixa") return null;
   if (x.tipo === "cancelar" && grupoOk) return { tipo: "cancelar", grupoId: x.grupoId as string };
   if (
     x.tipo === "inventario" &&
@@ -139,7 +141,21 @@ export function criarRoteador({ fila, cache, steam, precosMassa, agora = Date.no
   ): Promise<T> {
     const guardado = await cache.obter<T>(chave, ttlMs);
     if (guardado !== undefined && valido(guardado)) return guardado;
-    const valor = await fila.enfileirar(buscar, grupoId, prioridade);
+    // confere de novo na vez da fila: outro pedido igual (ex.: o de fundo) pode ter guardado enquanto este esperava
+    let doCache = false;
+    const valor = await fila.enfileirar(
+      async () => {
+        const g = await cache.obter<T>(chave, ttlMs);
+        if (g !== undefined && valido(g)) {
+          doCache = true;
+          return g;
+        }
+        return buscar();
+      },
+      grupoId,
+      prioridade,
+    );
+    if (doCache) return valor;
     if (!valido(valor)) throw new ErroFormato(`valor fora do formato (${chave.split(":")[0]})`);
     await cache.guardar(chave, valor);
     return valor;
@@ -158,7 +174,7 @@ export function criarRoteador({ fila, cache, steam, precosMassa, agora = Date.no
       }
       try {
         if (m.tipo === "inventario") {
-          const ativos = await fila.enfileirar(() => steam.inventario(m.steamid, m.appid, m.contextid), m.grupoId);
+          const ativos = await fila.enfileirar(() => steam.inventario(m.steamid, m.appid, m.contextid), m.grupoId, m.prioridade ?? "normal");
           return { ok: true, dados: ativos };
         }
         if (m.tipo === "precos-massa") {
@@ -177,7 +193,7 @@ export function criarRoteador({ fila, cache, steam, precosMassa, agora = Date.no
         }
         const obterHistorico = (p: Prioridade) =>
           via(`hist:${m.appid}:${m.nome}`, VALIDADE_HISTORICO, m.grupoId, () => steam.historico(m.appid, m.nome), undefined, p);
-        if (m.tipo === "historico") return { ok: true, dados: await obterHistorico("normal") };
+        if (m.tipo === "historico") return { ok: true, dados: await obterHistorico(m.prioridade ?? "normal") };
         // "preco" confere o anúncio antes de vender: passa na frente dos históricos pendentes
         const ALTA: Prioridade = "alta";
         const visao = await via(`vis:${m.appid}:${m.moeda}:${m.nome}`, CINCO_MIN, m.grupoId, () => steam.visaoGeral(m.appid, m.nome, m.moeda), undefined, ALTA);

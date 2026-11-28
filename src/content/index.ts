@@ -13,7 +13,8 @@ import { avaliarMomento, descreverMotivos, type Veredito } from "../core/momento
 declare const __BUILD__: string | undefined;
 import type { Ativo, Grupo, Ponto } from "../core/tipos.ts";
 import { lerOrdem, renderControles, type OpcoesPainel, type Ordem } from "./controles.ts";
-import { lerAppDaPagina, lerContexto } from "./contexto.ts";
+import { lerAbasDeJogos, lerAppDaPagina, lerContexto } from "./contexto.ts";
+import { GRUPO_FUNDO, criarColetaFundo } from "./coleta-fundo.ts";
 import cssPainel from "./estilo.css";
 import { esperarInventarioDaPagina } from "./inventario-pagina.ts";
 import { acaoDoBotao, aplicarPrecos, idsVisiveis, marcarBaratos, marcarBons, marcarGrupos, marcarListados, ordenarGrade, type AcaoQuadrado } from "./overlay.ts";
@@ -104,6 +105,33 @@ async function principal(): Promise<void> {
     { resumo: painel.resumo },
   );
   let controles = criarControles();
+  /** o status mostra erro do jogo na tela; o progresso do fundo só aparece quando ele está vazio */
+  let statusDaFrente = "";
+  let statusDoFundo = false;
+  const statusFrente = (t: string): void => {
+    statusDaFrente = t;
+    statusDoFundo = false;
+    controles.status(t);
+  };
+  const fundo = criarColetaFundo({
+    steamid: ctx.steamid,
+    jogos: () => lerAbasDeJogos(document),
+    atual: () => painel.jogoAtual(),
+    enviar,
+    status: (jogo, x = 0, y = 0) => {
+      if (statusDaFrente !== "") return;
+      if (jogo === null) {
+        if (statusDoFundo) controles.status("");
+        statusDoFundo = false;
+        return;
+      }
+      statusDoFundo = true;
+      controles.status(tx().buscandoFundo(jogo, x, y));
+    },
+    aoParar: (r) => statusFrente(mensagemDe(r)),
+  });
+  // o que uma carga anterior da página deixou na fila do background não roda de novo
+  void enviar({ tipo: "cancelar", grupoId: GRUPO_FUNDO }).catch(() => undefined);
 
   // Idioma: escolhido no menu do logo ou na página de configurações; troca tudo sem recarregar.
   const aplicarIdioma = (i: Idioma) => {
@@ -320,15 +348,18 @@ async function principal(): Promise<void> {
     try {
       await carregarJogo();
     } catch (e) {
-      controles.status(tx().erro(e instanceof Error ? e.message : String(e)));
+      statusFrente(tx().erro(e instanceof Error ? e.message : String(e)));
     }
   }
 
   async function carregarJogo(): Promise<void> {
     const app = lerAppDaPagina(document, location.hash);
-    if (!app) return controles.status(tx().semJogo);
+    if (!app) return statusFrente(tx().semJogo);
     const jogoId = `${app.appid}_${app.contextid}`;
     const meu = ++seqCarregar;
+    // o jogo na tela tem a vez: a busca de fundo pausa (e sai da fila) até ele terminar
+    fundo.pausar();
+    void enviar({ tipo: "cancelar", grupoId: GRUPO_FUNDO }).catch(() => undefined);
     painel!.trocarJogo(jogoId);
     precosGrade.clear();
     listados.clear();
@@ -341,7 +372,7 @@ async function principal(): Promise<void> {
     historicos.clear();
     bonsPorNome.clear();
     inventarioCompleto = false;
-    controles.status(""); // o carregamento não aparece na tela; o status só mostra erro
+    statusFrente(""); // o carregamento não aparece na tela; o status só mostra erro
     // A página da Steam já tem o inventário (e marca o que está à venda); pedir de novo dava 500.
     const lido = await esperarInventarioDaPagina(() => pagina!.g_ActiveInventory, app.appid);
     if (meu !== seqCarregar || painel!.jogoAtual() !== jogoId) return;
@@ -353,7 +384,7 @@ async function principal(): Promise<void> {
     } else {
       const r = await enviar({ tipo: "inventario", steamid: ctx!.steamid, appid: app.appid, contextid: app.contextid, grupoId: jogoId });
       if (meu !== seqCarregar || painel!.jogoAtual() !== jogoId) return;
-      if (!r.ok) return controles.status(mensagemDe(r));
+      if (!r.ok) return statusFrente(mensagemDe(r));
       todos = r.dados as Ativo[];
     }
     for (const a of todos) if (!a.marketable) naoVendaveis.add(idDe(a));
@@ -392,7 +423,7 @@ async function principal(): Promise<void> {
     } else if (!an.ok) {
       aviso(tx().naoLeuListados(mensagemDe(an)), 15000);
     }
-    controles.status(""); // carregou: o status some (só volta para erro ou limite da Steam)
+    statusFrente(""); // carregou: o status some (só volta para erro ou limite da Steam)
     // O histórico da Steam (lento, 3 s por item) só para a página da grade que está na tela.
     void refinarVisiveis();
   }
@@ -431,14 +462,17 @@ async function principal(): Promise<void> {
         const daPagina = [...new Set(idsVisiveis(document).flatMap((id) => porQuadrado.get(id)?.grupo ?? []))];
         const todosGrupos = [...new Set([...porQuadrado.values()].map((q) => q.grupo))];
         const g = proximoParaRefinar([...daPagina, ...todosGrupos], refinados);
-        if (!g) return;
+        if (!g) {
+          void fundo.rodar(); // jogo na tela completo: segue para os outros jogos, só para o cache
+          return;
+        }
         refinados.add(g.nome);
         const r = await enviar({ tipo: "historico", appid: String(g.appid), nome: g.nome, grupoId: jogoId });
         if (meu !== seqCarregar || painel!.jogoAtual() !== jogoId) continue; // outra carga: segue com o estado novo
         if (!r.ok) {
           if (r.erro === "sessao" || r.erro === "limite") {
             refinados.delete(g.nome);
-            controles.status(mensagemDe(r));
+            statusFrente(mensagemDe(r));
             return;
           }
           reaplicar(); // sem histórico por erro: fica de fora do total (não conta a estimativa em USD)

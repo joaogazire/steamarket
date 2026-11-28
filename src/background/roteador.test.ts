@@ -129,7 +129,7 @@ describe("roteador: inventário passa pela fila (INV-02)", () => {
     const r = criarRoteador({ fila: fila as never, cache: cacheMemoria(), steam });
     const resp = await r.tratar(entrada);
     expect(resp).toEqual({ ok: true, dados: [{ assetid: "1", appid: 730, contextid: "2", market_hash_name: "x", marketable: true }] });
-    expect(fila.enfileirar).toHaveBeenCalledWith(expect.any(Function), "730_2");
+    expect(fila.enfileirar).toHaveBeenCalledWith(expect.any(Function), "730_2", "normal");
     expect(steam.inventario).toHaveBeenCalledWith("76561198000000000", "730", "2");
   });
   it("steamid inválido nem chega à Steam", async () => {
@@ -345,5 +345,59 @@ describe("roteador: tabela em massa vinda do IndexedDB não ganha validade nova 
     agora += 61 * 60_000;
     await r.tratar(pedido);
     expect(precosMassa).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("roteador: busca de fundo (prioridade baixa)", () => {
+  const filaEspia = () => ({ enfileirar: vi.fn(<T,>(t: () => Promise<T>) => t()), cancelar: vi.fn() });
+  it("historico e inventario aceitam prioridade baixa e a repassam à fila", async () => {
+    const fila = filaEspia();
+    const r = criarRoteador({ fila: fila as never, cache: cacheMemoria(), steam: steamOk() });
+    expect(await r.tratar({ tipo: "historico", appid: "730", nome: "Caixa", grupoId: "fundo", prioridade: "baixa" })).toMatchObject({ ok: true });
+    expect(fila.enfileirar).toHaveBeenLastCalledWith(expect.any(Function), "fundo", "baixa");
+    const inv = { tipo: "inventario", steamid: "76561198000000000", appid: "570", contextid: "2", grupoId: "fundo", prioridade: "baixa" };
+    expect(await r.tratar(inv)).toMatchObject({ ok: true });
+    expect(fila.enfileirar).toHaveBeenLastCalledWith(expect.any(Function), "fundo", "baixa");
+  });
+  it("rejeita qualquer outra prioridade vinda do content script (não fura a fila)", async () => {
+    const fila = filaEspia();
+    const r = criarRoteador({ fila: fila as never, cache: cacheMemoria(), steam: steamOk() });
+    for (const p of ["alta", "normal", "", 1, null]) {
+      expect(await r.tratar({ tipo: "historico", appid: "730", nome: "Caixa", grupoId: "g1", prioridade: p })).toMatchObject({ ok: false, erro: "formato" });
+    }
+    expect(fila.enfileirar).not.toHaveBeenCalled();
+  });
+  it("pedido que esperava na fila usa o histórico guardado por outro igual (fundo e tela não pedem duas vezes)", async () => {
+    const steam = steamOk();
+    let soltar!: () => void;
+    const portao = new Promise<void>((ok) => (soltar = ok));
+    // fila de verdade em ordem, sem pausa: o 1º pedido segura até o portão abrir
+    const pend: (() => Promise<void>)[] = [];
+    let rodando = false;
+    const drenar = async () => {
+      if (rodando) return;
+      rodando = true;
+      for (let t = pend.shift(); t; t = pend.shift()) await t();
+      rodando = false;
+    };
+    const fila = {
+      enfileirar: <T,>(t: () => Promise<T>) =>
+        new Promise<T>((ok, falha) => {
+          pend.push(async () => {
+            await portao;
+            await t().then(ok, falha);
+          });
+          void drenar();
+        }),
+      cancelar: vi.fn(),
+    };
+    const r = criarRoteador({ fila: fila as never, cache: cacheMemoria(), steam });
+    const a = r.tratar({ tipo: "historico", appid: "730", nome: "Caixa", grupoId: "fundo", prioridade: "baixa" });
+    const b = r.tratar({ tipo: "historico", appid: "730", nome: "Caixa", grupoId: "730_2" });
+    await new Promise((ok) => setTimeout(ok, 0));
+    soltar();
+    expect(await a).toMatchObject({ ok: true });
+    expect(await b).toMatchObject({ ok: true, dados: [{ t: 1, preco: 100, volume: 5 }] });
+    expect(steam.historico).toHaveBeenCalledTimes(1);
   });
 });

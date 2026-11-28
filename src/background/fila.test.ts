@@ -54,23 +54,30 @@ describe("fila PRC-03 / SEL-04: 429 com recuo exponencial", () => {
     const r = relogio();
     const fila = criarFila({ ...r, pausaMs: 3000 });
     let falhas = 3;
+    const tentativas: number[] = [];
     const v = await fila.enfileirar(async () => {
+      tentativas.push(r.agora());
       if (falhas-- > 0) throw new ErroLimite();
       return "ok";
     });
     expect(v).toBe("ok");
-    expect(r.esperas).toEqual([3000, 6000, 12000]);
+    // intervalo entre tentativas (abaixo de "alta" a espera é dormida em fatias de até 3 s; o total é o mesmo)
+    expect(tentativas.slice(1).map((t, i) => t - tentativas[i]!)).toEqual([3000, 6000, 12000]);
   });
 
   it("limita o recuo a 60 s e desiste após 8 novas tentativas com ErroLimite", async () => {
     const r = relogio();
     const fila = criarFila({ ...r, pausaMs: 3000 });
-    await expect(
-      fila.enfileirar(async () => {
-        throw new ErroLimite();
-      }),
-    ).rejects.toBeInstanceOf(ErroLimite);
-    expect(r.esperas).toEqual([3000, 6000, 12000, 24000, 48000, 60000, 60000, 60000]);
+    for (const p of ["alta", "normal", "baixa"] as const) {
+      const tentativas: number[] = [];
+      await expect(
+        fila.enfileirar(async () => {
+          tentativas.push(r.agora());
+          throw new ErroLimite();
+        }, undefined, p),
+      ).rejects.toBeInstanceOf(ErroLimite);
+      expect(tentativas.slice(1).map((t, i) => t - tentativas[i]!)).toEqual([3000, 6000, 12000, 24000, 48000, 60000, 60000, 60000]);
+    }
   });
 
   it("avisa a interface ao pausar", async () => {
@@ -204,5 +211,117 @@ describe("fila: prioridade alta (venda) passa na frente dos históricos", () => 
     fila.cancelar("b");
     await expect(p2).rejects.toBeInstanceOf(ErroCancelado);
     await expect(p1).resolves.toBe(1);
+  });
+});
+
+describe("fila: três níveis (alta > normal > baixa)", () => {
+  it("baixa espera as normais e altas pendentes; FIFO dentro de cada nível", async () => {
+    const r = relogio();
+    const fila = criarFila({ ...r, pausaMs: 3000 });
+    const ordem: string[] = [];
+    const t = (n: string) => async () => void ordem.push(n);
+    await Promise.all([
+      fila.enfileirar(t("b0"), "fundo", "baixa"), // já roda: não é interrompida
+      fila.enfileirar(t("b1"), "fundo", "baixa"),
+      fila.enfileirar(t("n1"), "g", "normal"),
+      fila.enfileirar(t("b2"), "fundo", "baixa"),
+      fila.enfileirar(t("a1"), "g", "alta"),
+      fila.enfileirar(t("n2"), "g"),
+    ]);
+    expect(ordem).toEqual(["b0", "a1", "n1", "n2", "b1", "b2"]);
+  });
+});
+
+describe("fila: recuo de 429 numa tarefa baixa não trava as de nível maior", () => {
+  it("a alta que chega durante o recuo da baixa roda em ~3 s; a baixa tenta de novo depois, com o recuo", async () => {
+    const r = relogio();
+    const fila = criarFila({ ...r, pausaMs: 3000 });
+    const ordem: { n: string; t: number }[] = [];
+    let alta: Promise<unknown> | null = null;
+    let tentativas = 0;
+    const baixa = fila.enfileirar(async () => {
+      tentativas++;
+      if (tentativas <= 3) {
+        if (tentativas === 1) alta = fila.enfileirar(async () => void ordem.push({ n: "alta", t: r.agora() }), "g", "alta");
+        throw new ErroLimite();
+      }
+      ordem.push({ n: "baixa", t: r.agora() });
+    }, "fundo", "baixa");
+    const inicio = r.agora();
+    await baixa;
+    await alta;
+    expect(ordem.map((x) => x.n)).toEqual(["alta", "baixa"]);
+    expect(ordem[0]!.t - inicio).toBeLessThanOrEqual(3000);
+    // recuo mantido: 3 s + 6 s + 12 s depois do 1º 429
+    expect(ordem[1]!.t - inicio).toBeGreaterThanOrEqual(21_000);
+    expect(tentativas).toBe(4);
+  });
+
+  it("baixa em recuo pode ser cancelada (troca de jogo) e não roda de novo", async () => {
+    const r = relogio();
+    const fila = criarFila({ ...r, pausaMs: 3000 });
+    let n = 0;
+    let p2: Promise<unknown> | null = null;
+    const p = fila.enfileirar(async () => {
+      n++;
+      if (n === 1) p2 = fila.enfileirar(async () => fila.cancelar("fundo"), "g", "normal");
+      throw new ErroLimite();
+    }, "fundo", "baixa");
+    await expect(p).rejects.toBeInstanceOf(ErroCancelado);
+    await p2;
+    expect(n).toBe(1);
+  });
+});
+
+describe("fila: cancelar alcança a tarefa em recuo de 429", () => {
+  it("baixa em recuo, sem ninguém na fila: cancelar faz ela desistir antes da próxima tentativa", async () => {
+    const r = relogio();
+    const fila = criarFila({ ...r, pausaMs: 3000 });
+    let n = 0;
+    const p = fila.enfileirar(async () => {
+      n++;
+      if (n === 1) queueMicrotask(() => fila.cancelar("fundo"));
+      throw new ErroLimite();
+    }, "fundo", "baixa");
+    await expect(p).rejects.toBeInstanceOf(ErroCancelado);
+    expect(n).toBe(1);
+  });
+
+  it("cancelar outro grupo não mexe na tarefa em curso", async () => {
+    const r = relogio();
+    const fila = criarFila({ ...r, pausaMs: 3000 });
+    let n = 0;
+    const p = fila.enfileirar(async () => {
+      n++;
+      if (n === 1) {
+        fila.cancelar("outro");
+        throw new ErroLimite();
+      }
+      return "ok";
+    }, "fundo", "baixa");
+    await expect(p).resolves.toBe("ok");
+  });
+
+});
+
+describe("fila: recuo de 429 numa normal (jogo na tela) não trava a venda", () => {
+  it("a alta que chega durante o recuo da normal roda em ~3 s", async () => {
+    const r = relogio();
+    const fila = criarFila({ ...r, pausaMs: 3000 });
+    const ordem: { n: string; t: number }[] = [];
+    let alta: Promise<unknown> | null = null;
+    let n = 0;
+    const inicio = r.agora();
+    await fila.enfileirar(async () => {
+      if (n++ < 3) {
+        if (n === 1) alta = fila.enfileirar(async () => void ordem.push({ n: "alta", t: r.agora() }), "g", "alta");
+        throw new ErroLimite();
+      }
+      ordem.push({ n: "normal", t: r.agora() });
+    }, "g", "normal");
+    await alta;
+    expect(ordem.map((x) => x.n)).toEqual(["alta", "normal"]);
+    expect(ordem[0]!.t - inicio).toBeLessThanOrEqual(3000);
+    expect(ordem[1]!.t - inicio).toBeGreaterThanOrEqual(21_000);
   });
 });

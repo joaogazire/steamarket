@@ -80,3 +80,26 @@ export function lerContextoMercado(w: Record<string, unknown>, cookie: string): 
   if (typeof moeda !== "number" || !Number.isInteger(moeda) || moeda <= 0) return null;
   return { steamid, sessionid, moeda, pais, proprio: true, regra: REGRA_PADRAO };
 }
+
+export interface AbaJogo {
+  appid: string;
+  contextid: string;
+  /** nome do jogo na aba (texto da página, cortado) */
+  nome: string;
+}
+
+/** Jogos que a página do inventário lista nas abas (`a.games_list_tab`), sem repetir. */
+export function lerAbasDeJogos(doc: Document): AbaJogo[] {
+  const saida: AbaJogo[] = [];
+  const vistos = new Set<string>();
+  for (const a of doc.querySelectorAll("a.games_list_tab[href^='#']")) {
+    const app = lerAppDoHash(new URL(a.getAttribute("href") ?? "", "https://x.invalid/").hash);
+    if (!app) continue;
+    const id = `${app.appid}_${app.contextid}`;
+    if (vistos.has(id)) continue;
+    vistos.add(id);
+    const nome = (a.querySelector(".games_list_tab_name")?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+    saida.push({ ...app, nome: nome || app.appid });
+  }
+  return saida;
+}

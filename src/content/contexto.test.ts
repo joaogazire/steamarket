@@ -72,3 +72,25 @@ describe("lerAppDaPagina (hash ou aba ativa)", () => {
     expect(lerAppDaPagina(document, "")).toBeNull();
   });
 });
+
+describe("lerAbasDeJogos", () => {
+  it("lê appid, contexto e nome das abas, sem repetir e ignorando hrefs inválidos", async () => {
+    const { lerAbasDeJogos } = await import("./contexto.ts");
+    document.body.innerHTML = `
+      <a class="games_list_tab" href="#730"><span class="games_list_tab_name">Counter-Strike 2</span></a>
+      <a class="games_list_tab active" href="#753_6"><span class="games_list_tab_name">  Steam  </span></a>
+      <a class="games_list_tab" href="#730"><span class="games_list_tab_name">dup</span></a>
+      <a class="games_list_tab" href="#abc"><span class="games_list_tab_name">x</span></a>
+      <a class="games_list_tab" href="#440"></a>`;
+    expect(lerAbasDeJogos(document)).toEqual([
+      { appid: "730", contextid: "2", nome: "Counter-Strike 2" },
+      { appid: "753", contextid: "6", nome: "Steam" },
+      { appid: "440", contextid: "2", nome: "440" },
+    ]);
+  });
+  it("corta nome longo da página em 60 caracteres", async () => {
+    const { lerAbasDeJogos } = await import("./contexto.ts");
+    document.body.innerHTML = `<a class="games_list_tab" href="#730"><span class="games_list_tab_name">${"a".repeat(200)}</span></a>`;
+    expect(lerAbasDeJogos(document)[0]!.nome).toHaveLength(60);
+  });
+});
