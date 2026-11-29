@@ -18,8 +18,8 @@ export interface DepsFundo {
   /** jogo na tela (`appid_contextid`), que a busca de fundo pula */
   atual: () => string | null;
   enviar: (m: unknown) => Promise<Resposta>;
-  /** texto do progresso; null limpa */
-  status: (jogo: string | null, x?: number, y?: number) => void;
+  /** nome do jogo sendo buscado; null esconde o indicador */
+  status: (jogo: string | null) => void;
   /** chamado uma vez quando a Steam responde sem sessão ou no limite: o fundo para de vez */
   aoParar?: (r: { erro?: string; mensagem?: string }) => void;
 }
@@ -54,6 +54,7 @@ export function criarColetaFundo(d: DepsFundo): ColetaFundo {
       if (meu !== geracao || parado) return;
       const id = `${j.appid}_${j.contextid}`;
       if (jogosFeitos.has(id) || id === d.atual()) continue;
+      d.status(j.nome); // o inventário do próximo jogo pode demorar na fila
       const inv = await d.enviar({ tipo: "inventario", steamid: d.steamid, appid: j.appid, contextid: j.contextid, grupoId: GRUPO_FUNDO, prioridade: "baixa" });
       if (meu !== geracao) return;
       if (!inv.ok) {
@@ -63,12 +64,11 @@ export function criarColetaFundo(d: DepsFundo): ColetaFundo {
         continue;
       }
       const grupos = agrupar(Array.isArray(inv.dados) ? (inv.dados as Ativo[]) : []);
-      for (let i = 0; i < grupos.length; i++) {
+      for (const g of grupos) {
         if (meu !== geracao || parado || id === d.atual()) return;
-        const g = grupos[i]!;
         const k = `${g.appid}:${g.nome}`;
         if (itensFeitos.has(k)) continue;
-        d.status(j.nome, i, grupos.length);
+        d.status(j.nome);
         // mesmo appid (texto) e nome do pedido do jogo na tela: a chave do cache é a mesma
         const r = await d.enviar({ tipo: "historico", appid: String(g.appid), nome: g.nome, grupoId: GRUPO_FUNDO, prioridade: "baixa" });
         if (meu !== geracao) return;

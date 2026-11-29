@@ -42,7 +42,7 @@ function montar(opc: { atual?: string | null; responder?: (m: Msg) => Resposta |
     jogos: () => jogos,
     atual: () => atual,
     enviar,
-    status: (j, x, y) => void status.push(j === null ? null : `${j} ${x}/${y}`),
+    status: (j) => void status.push(j),
     aoParar,
   });
   return { f, enviados, status, aoParar, maxEmVoo: () => maxEmVoo, trocar: (j: string) => void (atual = j), padrao };
@@ -63,10 +63,10 @@ describe("coleta de fundo", () => {
     expect(t.maxEmVoo()).toBe(1);
   });
 
-  it("mostra o progresso x/y por jogo e limpa no fim", async () => {
+  it("informa o jogo que está buscando e limpa no fim", async () => {
     const t = montar();
     await t.f.rodar();
-    expect(t.status).toEqual(["Dota 2 0/2", "Dota 2 1/2", "TF2 0/1", null]);
+    expect(t.status).toEqual(["Dota 2", "Dota 2", "Dota 2", "TF2", "TF2", null]);
   });
 
   it("para de vez em erro de sessão e avisa", async () => {

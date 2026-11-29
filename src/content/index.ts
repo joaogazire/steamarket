@@ -105,29 +105,15 @@ async function principal(): Promise<void> {
     { resumo: painel.resumo },
   );
   let controles = criarControles();
-  /** o status mostra erro do jogo na tela; o progresso do fundo só aparece quando ele está vazio */
-  let statusDaFrente = "";
-  let statusDoFundo = false;
-  const statusFrente = (t: string): void => {
-    statusDaFrente = t;
-    statusDoFundo = false;
-    controles.status(t);
-  };
+  const statusFrente = (t: string): void => controles.status(t);
+  /** guardado para o indicador voltar quando os controles são recriados (troca de idioma) */
+  let jogoDoFundo: string | null = null;
   const fundo = criarColetaFundo({
     steamid: ctx.steamid,
     jogos: () => lerAbasDeJogos(document),
     atual: () => painel.jogoAtual(),
     enviar,
-    status: (jogo, x = 0, y = 0) => {
-      if (statusDaFrente !== "") return;
-      if (jogo === null) {
-        if (statusDoFundo) controles.status("");
-        statusDoFundo = false;
-        return;
-      }
-      statusDoFundo = true;
-      controles.status(tx().buscandoFundo(jogo, x, y));
-    },
+    status: (jogo) => controles.fundo((jogoDoFundo = jogo)),
     aoParar: (r) => statusFrente(mensagemDe(r)),
   });
   // o que uma carga anterior da página deixou na fila do background não roda de novo
@@ -138,6 +124,7 @@ async function principal(): Promise<void> {
     if (i === idioma()) return;
     definirIdioma(i);
     controles = criarControles();
+    controles.fundo(jogoDoFundo);
     painel.atualizarTextos();
     reaplicar();
   };

@@ -30,6 +30,8 @@ export interface CallbacksControles {
 export interface ControlesPainel {
   progresso(k: number, n: number): void;
   status(texto: string): void;
+  /** busca de fundo: círculo girando + nome do outro inventário, à esquerda dos filtros; null esconde */
+  fundo(jogo: string | null): void;
   /** quantos itens estão selecionados e, durante a venda em lote, o progresso */
   selecao(n: number, rodando?: { feitos: number; total: number }): void;
   /** total sugerido dos itens à venda, no fim do painel; null esconde */
@@ -265,11 +267,34 @@ export function renderControles(
     mostrarBarraSel();
   };
 
-  el.append(filtros, ferramentas);
+  const fundoEl = doc.createElement("div");
+  fundoEl.className = "sv-fundo";
+  fundoEl.setAttribute("role", "status");
+  fundoEl.hidden = true;
+  const giro = doc.createElement("span");
+  giro.className = "sv-giro";
+  giro.setAttribute("aria-hidden", "true");
+  const fundoNome = doc.createElement("span");
+  fundoNome.className = "sv-fundo-nome";
+  fundoEl.append(giro, fundoNome);
+  const mostrarFundo = (jogo: string | null) => {
+    fundoEl.hidden = jogo === null;
+    fundoNome.textContent = jogo ?? "";
+    if (jogo === null) {
+      fundoEl.removeAttribute("aria-label");
+      fundoEl.removeAttribute("title");
+    } else {
+      fundoEl.setAttribute("aria-label", tx().buscandoFundo(jogo));
+      fundoEl.title = tx().buscandoFundo(jogo);
+    }
+  };
+
+  el.append(fundoEl, filtros, ferramentas);
   resumo.append(status, total, barraSel);
   return {
     progresso: (k, n) => void (status.textContent = tx().precosKN(k, n)),
     status: (t) => void (status.textContent = t),
+    fundo: mostrarFundo,
     selecao(n, rodando) {
       listarSel.hidden = n === 0 && !rodando;
       emLote = Boolean(rodando);

@@ -138,7 +138,7 @@ describe("renderControles: ícone de agrupar itens iguais", () => {
     document.body.append(el, resumo);
     renderControles(el, { aoMudar: vi.fn() }, {}, { resumo });
     // filtros (ocultar listados, Not Marketable e bons negócios) e, ao lado, agrupar e ordenar
-    expect([...el.children].map((c) => c.className)).toEqual(["sv-filtros", "sv-ferramentas"]);
+    expect([...el.children].map((c) => c.className)).toEqual(["sv-fundo", "sv-filtros", "sv-ferramentas"]);
     expect([...el.querySelector(".sv-filtros")!.children].map((c) => c.classList[1])).toEqual(["sv-ocultar-listados-btn", "sv-nao-vendaveis-btn", "sv-baratos-btn", "sv-bons-btn"]);
     const linha = el.querySelector(".sv-ferramentas") as HTMLElement;
     expect(linha.querySelector(".sv-agrupar-btn")).not.toBeNull();
@@ -232,5 +232,28 @@ describe("renderControles em outro idioma", () => {
     const { el, ctl } = montar();
     ctl.selecao(3);
     expect(el.querySelector(".sv-listar-sel")!.textContent).toBe("Vender 3");
+  });
+});
+
+describe("indicador da busca de fundo: círculo + nome do outro inventário", () => {
+  it("fica à esquerda do ocultar listados, escondido até ter jogo", () => {
+    const { el, ctl } = montar();
+    const f = el.querySelector<HTMLElement>(".sv-fundo")!;
+    expect(f.hidden).toBe(true);
+    expect(el.firstElementChild).toBe(f);
+    expect(f.nextElementSibling!.firstElementChild!.classList.contains("sv-ocultar-listados-btn")).toBe(true);
+    ctl.fundo("Dota 2");
+    expect(f.hidden).toBe(false);
+    expect(f.textContent).toBe("Dota 2");
+    expect(f.firstElementChild!.classList.contains("sv-giro")).toBe(true);
+    expect(f.getAttribute("aria-label")).toBe("buscando preços de Dota 2");
+    ctl.fundo(null);
+    expect(f.hidden).toBe(true);
+    expect(f.textContent).toBe("");
+  });
+  it("nome do jogo entra como texto, nunca como HTML", () => {
+    const { el, ctl } = montar();
+    ctl.fundo("<img src=x>");
+    expect(el.querySelector(".sv-fundo img")).toBeNull();
   });
 });
