@@ -11,6 +11,8 @@ export interface Painel {
   logo: HTMLButtonElement;
   /** refaz os textos do painel depois de trocar o idioma */
   atualizarTextos(): void;
+  /** onde entra o indicador da busca de fundo (à esquerda da barra de ícones) */
+  fundo: HTMLElement;
   /** à direita: status e totais */
   resumo: HTMLElement;
   trocarJogo(id: string): void;
@@ -45,7 +47,9 @@ export function montarPainel(doc: Document, ctx: ContextoPagina, enviar: (m: unk
   conteudo.className = "sv-conteudo";
   const topo = doc.createElement("div");
   topo.className = "sv-topo";
-  topo.append(conteudo, logo);
+  const fundo = doc.createElement("div");
+  fundo.className = "sv-lugar-fundo"; // caixa própria da busca de fundo, separada da barra de ícones (pedido 29/11)
+  topo.append(fundo, conteudo, logo);
   const resumo = doc.createElement("div");
   resumo.className = "sv-resumo";
   const cabeca = doc.createElement("div");
@@ -69,6 +73,7 @@ export function montarPainel(doc: Document, ctx: ContextoPagina, enviar: (m: unk
     raiz,
     conteudo,
     resumo,
+    fundo,
     logo,
     atualizarTextos() {
       logo.dataset.dica = tx().dicaLogo;

@@ -102,7 +102,7 @@ async function principal(): Promise<void> {
       },
     },
     opcoes,
-    { resumo: painel.resumo },
+    { resumo: painel.resumo, fundo: painel.fundo },
   );
   let controles = criarControles();
   const statusFrente = (t: string): void => controles.status(t);

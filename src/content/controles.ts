@@ -67,6 +67,8 @@ function icone(doc: Document, formas: [string, Record<string, string>][], classe
 export interface LugaresControles {
   /** status, total e barra de seleção (com o "Listar N") */
   resumo?: HTMLElement;
+  /** indicador da busca de fundo, numa caixa própria fora da barra de ícones */
+  fundo?: HTMLElement;
 }
 
 /** `el`: os filtros (ocultar listados e Not Marketable) e os ícones de agrupar e de R$ com setinha. */
@@ -74,10 +76,10 @@ export function renderControles(
   el: HTMLElement,
   cb: CallbacksControles,
   inicial: Partial<OpcoesPainel> = {},
-  { resumo = el }: LugaresControles = {},
+  { resumo = el, fundo: lugarFundo }: LugaresControles = {},
 ): ControlesPainel {
   const doc = el.ownerDocument;
-  for (const x of new Set([el, resumo])) x.replaceChildren();
+  for (const x of new Set([el, resumo, lugarFundo ?? el])) x.replaceChildren();
   const estado: OpcoesPainel = { ocultarListados: true, ocultarNaoVendaveis: false, ordem: "steam", agrupar: false, apenasBons: false, ocultarBaratos: false, ...inicial };
   const avisar = () => cb.aoMudar({ ...estado });
 
@@ -289,7 +291,9 @@ export function renderControles(
     }
   };
 
-  el.append(fundoEl, filtros, ferramentas);
+  el.append(filtros, ferramentas);
+  if (lugarFundo) lugarFundo.append(fundoEl);
+  else el.prepend(fundoEl);
   resumo.append(status, total, barraSel);
   return {
     progresso: (k, n) => void (status.textContent = tx().precosKN(k, n)),

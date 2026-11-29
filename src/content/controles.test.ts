@@ -257,3 +257,14 @@ describe("indicador da busca de fundo: círculo + nome do outro inventário", ()
     expect(el.querySelector(".sv-fundo img")).toBeNull();
   });
 });
+
+describe("indicador da busca de fundo em caixa própria", () => {
+  it("com lugar próprio, fica fora da barra de ícones e não duplica ao recriar", () => {
+    const el = document.createElement("div");
+    const fundo = document.createElement("div");
+    renderControles(el, { aoMudar: vi.fn() }, {}, { fundo });
+    renderControles(el, { aoMudar: vi.fn() }, {}, { fundo });
+    expect(el.querySelector(".sv-fundo")).toBeNull();
+    expect(fundo.querySelectorAll(".sv-fundo")).toHaveLength(1);
+  });
+});

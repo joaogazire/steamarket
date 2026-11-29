@@ -33,7 +33,8 @@
 .sv-ferramentas::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 1px; background: var(--linha); }
 
 /* Busca de fundo: círculo girando + nome do outro inventário */
-.sv-fundo { display: flex; align-items: center; gap: 5px; padding: 0 6px 0 5px; color: var(--mudo); font-size: 11px; font-weight: 600; }
+.sv-fundo { display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: 32px; padding: 0 10px; border: 1px solid var(--linha); border-radius: 11px; background: var(--vidro); color: var(--mudo); font-size: 11px; font-weight: 600; }
+.sv-lugar-fundo:has(.sv-fundo[hidden]) { display: none; } /* sem busca: não ocupa o espaço entre as caixas */
 .sv-fundo[hidden] { display: none; }
 .sv-giro { flex: none; width: 10px; height: 10px; border: 2px solid var(--linha); border-top-color: var(--verde); border-radius: 50%; animation: sv-giro .8s linear infinite; }
 .sv-fundo-nome { max-width: 120px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

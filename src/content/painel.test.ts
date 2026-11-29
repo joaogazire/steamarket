@@ -175,7 +175,8 @@ describe("montarPainel: disposição 4 (tudo à direita, empilhado)", () => {
     expect(cabeca.className).toBe("sv-cabeca");
     expect([...cabeca.children].map((c) => c.className)).toEqual(["sv-topo", "sv-resumo"]);
     const topo = cabeca.firstElementChild as HTMLElement;
-    expect(topo.firstElementChild).toBe(p.conteudo);
+    expect(topo.firstElementChild).toBe(p.fundo);
+    expect(p.fundo.nextElementSibling).toBe(p.conteudo);
     expect(topo.lastElementChild!.className).toBe("sv-logo");
     expect(p.resumo.className).toBe("sv-resumo");
   });
