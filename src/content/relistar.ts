@@ -81,11 +81,17 @@ export async function relistarAnuncio(d: DepsRelistar, p: PedidoRelistar): Promi
   let item: Ativo | undefined;
   /** o anúncio já não aparece em mylistings (removido ou vendido) */
   let sumiu = false;
+  /** alguma releitura dos anúncios respondeu (falha de leitura não é o mesmo que "continua lá" nem que "sumiu") */
+  let leu = false;
   for (let i = 0; i < TENTATIVAS_INVENTARIO && !item; i++) {
     await d.esperar(ESPERA_MS);
     try {
       // só depois que o anúncio sumiu: uma cópia nova antes disso não veio dele (troca, compra, outra aba)
-      if (!sumiu && (await d.anuncio(p.listingId)) !== null) continue;
+      if (!sumiu) {
+        const chave = await d.anuncio(p.listingId);
+        leu = true;
+        if (chave !== null) continue;
+      }
       sumiu = true;
       item = (await d.inventario()).find((a) => a.marketable && mesmoItem(a) && !antes.has(a.assetid));
     } catch {
@@ -93,7 +99,10 @@ export async function relistarAnuncio(d: DepsRelistar, p: PedidoRelistar): Promi
     }
   }
   // anúncio saiu mas a cópia não voltou a tempo: removido (o item aparece no inventário). Se não saiu, nada mudou.
-  if (!item) return sumiu ? { ok: false, motivo: tx().relistarSemItem, removido: true } : { ok: false, motivo: tx().relistarSemItem };
+  if (!item) {
+    if (sumiu) return { ok: false, motivo: tx().relistarSemItem, removido: true };
+    return { ok: false, motivo: leu ? tx().relistarSemItem : tx().relistarSemLeitura };
+  }
   try {
     const r = await d.vender(item, liquido);
     if (!r.ok) return { ok: false, motivo: tx().relistarRecusado(r.motivo), removido: true };
