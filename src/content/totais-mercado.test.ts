@@ -50,7 +50,7 @@ describe("totais na caixa do steamarket, na barra das abas", () => {
     const a = document.querySelector(".sv-tot-anunciado")!;
     expect(a.textContent).toBe("Anúncios: não consegui ler agora");
     expect(a.textContent).not.toContain("R$");
-    expect(document.querySelector<HTMLElement>(".sv-tot-sugerido")!.hidden).toBe(true);
+    expect(document.querySelector(".sv-tot-sugerido")).toBeNull();
   });
   it("monta uma vez só; repetir apenas atualiza; sem as abas não monta", () => {
     document.body.innerHTML = pagina();

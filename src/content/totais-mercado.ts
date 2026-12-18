@@ -52,7 +52,7 @@ export function montarTotais(doc: Document): Totais | null {
     falhou() {
       a.textContent = tx().totIndisponivel;
       a.title = tx().totDicaIndisponivel;
-      sug.hidden = true;
+      sug.remove(); // `hidden` não vence o display inline do chip
     },
     atualizar(e) {
       a.replaceChildren(
