@@ -278,7 +278,7 @@ function lerAnuncio(v: unknown): Anuncio {
   const contextid = String(a?.contextid ?? "");
   const assetid = String(a?.id ?? "");
   // um anúncio ilegível invalida a leitura: omiti-lo faria parecer que ele não existe
-  if (!/^\d{1,25}$/.test(listingId) || !ehAppid(appid) || !ehContext(contextid) || !ehNumero(assetid)) throw new ErroFormato("anúncio fora do formato");
+  if (!/^\d{1,25}$/.test(listingId) || !ehAppid(appid) || !ehContext(contextid) || !/^\d{1,25}$/.test(assetid)) throw new ErroFormato("anúncio fora do formato");
   const nome = d?.market_hash_name;
   const [liquido, taxa] =
     Number(l?.converted_currencyid) === MOEDA_BRL_ANUNCIO

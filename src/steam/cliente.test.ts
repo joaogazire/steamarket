@@ -161,6 +161,11 @@ describe("anúncios (QueryMyListings, estrutura real de 18/12/2026)", () => {
     expect(r.total).toBe(3);
     expect(r.lista[0]).toEqual({ listingId: "111", appid: "730", contextid: "2", assetid: "900000001", nome: "Sticker | Exemplo | Paris 2023", preco: 575, liquido: 500 });
   });
+  it("aceita assetid de 18 dígitos (existe na conta real, ex.: jogo Banana)", async () => {
+    const itens = fixture().data.rgItems;
+    itens[0].listing.asset.id = "619916869494130646";
+    expect((await paginaDeAnuncios(fetcher(pagina(3, itens)), "active", 0)).lista[0]!.assetid).toBe("619916869494130646");
+  });
   it("preço em outra moeda fica null", async () => {
     const itens = fixture().data.rgItems;
     Object.assign(itens[0].listing, { currencyid: "2001", converted_currencyid: "2001" });
