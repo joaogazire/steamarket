@@ -9,7 +9,7 @@ import { caixaMercado, montarLogoMercado } from "./logo-mercado.ts";
 import { relistarAnuncio } from "./relistar.ts";
 import { montarTotais, type Totais } from "./totais-mercado.ts";
 import { totalAnunciado, totalSugerido } from "../core/totais-anuncios.ts";
-import { inventario as inventarioDe, removerAnuncio, vender } from "../steam/cliente.ts";
+import { inventario as inventarioDe, listarAnuncios, removerAnuncio, vender, type Anuncio } from "../steam/cliente.ts";
 import type { DadosPreco } from "../background/roteador.ts";
 import { mediaUltimasVendas } from "../core/historico.ts";
 import { lerPerfil, precoPaciente, type Perfil } from "../core/preco-paciente.ts";
@@ -20,7 +20,7 @@ import { ordenarAnuncios, type Direcao } from "../core/ordem-anuncios.ts";
 import { fetchDaPagina } from "./fetch-pagina.ts";
 import { criarCarregador } from "./carregador-historicos.ts";
 import { criarAnel } from "./anel.ts";
-import { chaveDoAnuncio, lerLinhasTotais, type LinhaLida } from "./mercado.ts";
+import { chaveDoAnuncio, linhasParaSomar, type LinhaLida } from "./mercado.ts";
 import {
   acharGrades,
   chaveDoCabecalho,
@@ -121,20 +121,9 @@ async function principal(): Promise<void> {
   const daPagina = (window as unknown as { content?: { fetch?: typeof fetch } }).content;
   const fetchPagina = fetchDaPagina((u, i) => (daPagina?.fetch ? daPagina.fetch(u, i) : fetch(u, i)));
 
-  /** Páginas de /market/mylistings (JSON com o HTML antigo); `aCada` devolve true para parar. Erro de rede/formato lança. */
-  async function porPaginasDeAnuncios(aCada: (doc: Document) => boolean): Promise<void> {
-    let total = Infinity;
-    for (let i = 0; i < MAX_PAGINAS && i * 100 < total; i++) {
-      const r = await fetchPagina(`/market/mylistings/?start=${i * 100}&count=100`, { credentials: "include" });
-      if (!r.ok) throw new Error(`mylistings ${r.status}`);
-      const d = (await r.json()) as { success?: unknown; total_count?: unknown; results_html?: unknown };
-      if (d.success !== true && d.success !== 1) throw new Error("mylistings sem success");
-      total = Number(d.total_count);
-      if (!Number.isSafeInteger(total) || total < 0) throw new Error("mylistings sem total_count");
-      const html = typeof d.results_html === "string" && d.results_html.length <= 5_000_000 ? d.results_html : "";
-      if (aCada(new DOMParser().parseFromString(html, "text/html"))) return;
-    }
-  }
+  /** Anúncios ativos, página a página; `parar` devolve true quando já achou. Erro de rede/formato lança. */
+  const anunciosAtivos = (parar?: (pagina: Anuncio[]) => boolean) =>
+    listarAnuncios(fetchPagina, "active", { maxPaginas: MAX_PAGINAS, esperar: (ms) => new Promise((ok) => setTimeout(ok, ms)), parar });
 
   let relistando = false;
   /** Remove o anúncio e lista o item de novo pelo preço sugerido (um por vez). */
@@ -166,10 +155,12 @@ async function principal(): Promise<void> {
           vender: (ativo, liquido) => vender(fetchPagina, ctxVenda, ativo, liquido),
           esperar: (ms) => new Promise((ok) => setTimeout(ok, ms)),
           anuncio: async (id) => {
-            // confere o anúncio em todas as páginas de /market/mylistings; erro de rede/formato aborta o relistar
-            let k: string | null = null;
-            await porPaginasDeAnuncios((doc) => (k = chaveDoAnuncio(doc, id)) !== null);
-            return k;
+            // confere o anúncio em todas as páginas; erro de rede/formato aborta o relistar
+            const { lista, completo } = await anunciosAtivos((p) => p.some((x) => x.listingId === id));
+            const achado = lista.some((x) => x.listingId === id);
+            // lista cortada no teto de páginas: "não achei" não quer dizer que o anúncio sumiu
+            if (!achado && !completo) throw new Error(tx().anunciosIncompletos);
+            return chaveDoAnuncio(lista, id);
           },
         },
         { listingId, appid: a.appid, nome: a.nome, preco, fonte: q > 0.5 ? "ajustado" : "steam", meuPreco: a.preco, mediana: sugestaoDe(h, "rapido")?.preco ?? null },
@@ -251,7 +242,7 @@ async function principal(): Promise<void> {
     if (ordem?.chave === "sugerido") aplicarOrdem();
   };
 
-  // ---- total de todos os anúncios (todas as páginas de /market/mylistings) ----
+  // ---- total de todos os anúncios (todas as páginas dos ativos) ----
   let linhasTodas: LinhaLida[] = [];
   let totais: Totais | null = null;
   /** sugerido por item e perfil, calculado uma vez (o total refaz a soma a cada item que chega) */
@@ -280,22 +271,19 @@ async function principal(): Promise<void> {
   }
 
   let linhasTodasPedidas = false;
-  /** Lê todos os anúncios só para somar; erro aqui só deixa os totais de fora. */
+  let totaisFalharam = false;
+  /** Lê todos os anúncios só para somar; erro aqui só troca os totais por um aviso (nunca mostra zero). */
   async function carregarLinhasTodas(): Promise<void> {
     if (linhasTodasPedidas) return;
     linhasTodasPedidas = true;
     try {
-      const todas: LinhaLida[] = [];
-      await porPaginasDeAnuncios((doc) => {
-        todas.push(...lerLinhasTotais(doc));
-        return false;
-      });
-      linhasTodas = todas;
+      linhasTodas = linhasParaSomar((await anunciosAtivos()).lista);
       atualizarTotais();
       mostrarOrdem();
       await carregar(); // a fila faz os da tela primeiro e depois os das outras páginas
     } catch {
-      /* sem totais */
+      totaisFalharam = true;
+      totais?.falhou();
     }
   }
 
@@ -422,7 +410,8 @@ async function principal(): Promise<void> {
     }
     if (document.getElementById("sv-logo-mercado") && !totais) {
       totais = montarTotais(document);
-      atualizarTotais();
+      if (totaisFalharam) totais?.falhou();
+      else atualizarTotais();
       if (ordem) mostrarOrdem();
     }
   };
@@ -455,7 +444,8 @@ async function principal(): Promise<void> {
     if ("perfil" in m || "idioma" in m) {
       if ("perfil" in m) perfil = lerPerfil(m.perfil?.newValue);
       redesenhar();
-      atualizarTotais();
+      if (totaisFalharam) totais?.falhou();
+      else atualizarTotais();
     }
   });
 }

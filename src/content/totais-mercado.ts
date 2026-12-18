@@ -15,6 +15,8 @@ export interface EstadoTotais {
 
 export interface Totais {
   atualizar(e: EstadoTotais): void;
+  /** a leitura dos anúncios falhou: um aviso no lugar dos valores */
+  falhou(): void;
 }
 
 const CHIP = "display:inline-flex;align-items:baseline;gap:6px;padding:3px 10px;border-radius:8px;background:rgba(255,255,255,.06);font-size:12px;line-height:1.4;white-space:nowrap;color:#8f98a0;";
@@ -47,6 +49,11 @@ export function montarTotais(doc: Document): Totais | null {
   const a = ouCria(doc, caixa, "sv-tot-anunciado", logo);
   const sug = ouCria(doc, caixa, "sv-tot-sugerido", logo);
   return {
+    falhou() {
+      a.textContent = tx().totIndisponivel;
+      a.title = tx().totDicaIndisponivel;
+      sug.remove(); // `hidden` não vence o display inline do chip
+    },
     atualizar(e) {
       a.replaceChildren(
         span(doc, tx().totAnunciado),

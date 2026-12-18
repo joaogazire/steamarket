@@ -1,9 +1,5 @@
-/**
- * HTML de /market/mylistings (o `results_html` do JSON): a Steam ainda devolve as linhas no formato antigo
- * (`.market_listing_row#mylisting_<id>`), mesmo depois que a página /market virou app React (nov/2026).
- * A página em si é tratada em grade-mercado.ts.
- */
-import { textoParaCentavos } from "../steam/cliente.ts";
+/** Leitura dos links de item das páginas da Steam e dos anúncios devolvidos pela consulta do Mercado. */
+import type { Anuncio } from "../steam/cliente.ts";
 
 /** Só o link do próprio item da Steam: https://steamcommunity.com/market/listings/<appid>/<nome>. */
 export function lerLink(href: string | null): { appid: string; nome: string } | null {
@@ -26,41 +22,23 @@ export function lerLink(href: string | null): { appid: string; nome: string } | 
   return nome.length > 0 && nome.length <= 300 ? { appid: m[1] as string, nome } : null;
 }
 
-function lerPreco(row: HTMLElement): number | null {
-  const cel = row.querySelector(".market_listing_my_price");
-  if (!cel) return null;
-  const alvo = cel.querySelector("span[title]") ?? [...cel.querySelectorAll("span")].find((s) => !s.querySelector("span") && /\d/.test(s.textContent ?? ""));
-  return textoParaCentavos(alvo?.textContent?.trim());
-}
-
-const SEL_LINHA = ".market_listing_row[id^='mylisting_']";
-const linkDaLinha = (row: Element | null) => lerLink(row?.querySelector("a.market_listing_item_name_link, .market_listing_item_name a")?.getAttribute("href") ?? null);
-
 export interface LinhaLida {
-  /** appid:nome do item; null se a linha não tem o link do item */
+  /** appid:nome do item; null se a Steam não mandou o nome */
   chave: string | null;
   preco: number;
-  /** o que o vendedor recebe (a linha em parênteses do PRICE) */
+  /** o que o vendedor recebe */
   liquido: number | null;
 }
 
-/** Todas as linhas de anúncio de um documento de /market/mylistings, para somar. */
-export function lerLinhasTotais(doc: Document): LinhaLida[] {
-  const saida: LinhaLida[] = [];
-  for (const row of doc.querySelectorAll<HTMLElement>(SEL_LINHA)) {
-    const preco = lerPreco(row);
-    if (preco === null) continue;
-    const titulos = row.querySelectorAll(".market_listing_my_price span[title]");
-    const liquido = textoParaCentavos(titulos[1]?.textContent?.trim());
-    const link = linkDaLinha(row);
-    saida.push({ chave: link ? `${link.appid}:${link.nome}` : null, preco, liquido });
-  }
-  return saida;
+const chaveDe = (a: Anuncio): string | null => (a.nome ? `${a.appid}:${a.nome}` : null);
+
+/** Anúncios com preço, prontos para somar. */
+export function linhasParaSomar(lista: Anuncio[]): LinhaLida[] {
+  return lista.flatMap((a) => (a.preco === null ? [] : [{ chave: chaveDe(a), preco: a.preco, liquido: a.liquido }]));
 }
 
-/** appid:nome do anúncio `mylisting_<id>` num documento de /market/mylistings; null se não está nele. */
-export function chaveDoAnuncio(doc: Document, listingId: string): string | null {
-  if (!/^\d{1,25}$/.test(listingId)) return null;
-  const link = linkDaLinha(doc.getElementById(`mylisting_${listingId}`));
-  return link ? `${link.appid}:${link.nome}` : null;
+/** appid:nome do anúncio com esse id; null se não está na lista. */
+export function chaveDoAnuncio(lista: Anuncio[], listingId: string): string | null {
+  const a = lista.find((x) => x.listingId === listingId);
+  return a ? chaveDe(a) : null;
 }

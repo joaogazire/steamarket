@@ -246,44 +246,112 @@ export async function removerAnuncio(f: typeof fetch, ctx: ContextoVenda, listin
   });
 }
 
-export interface PaginaAnuncios {
-  total: number;
-  /** id do quadrado na Steam (`appid_contextid_assetid`) → preço que o comprador paga (centavos), ou null se ilegível */
-  itens: Record<string, number | null>;
+export type CategoriaAnuncio = "active" | "pendingconfirmation" | "onhold";
+
+export interface Anuncio {
+  listingId: string;
+  appid: string;
+  contextid: string;
+  assetid: string;
+  /** market_hash_name; null se a Steam não mandou a descrição */
+  nome: string | null;
+  /** o que o comprador paga / o que o vendedor recebe (centavos de BRL); null em outra moeda ou ilegível */
+  preco: number | null;
+  liquido: number | null;
 }
 
-const MAX_HTML_ANUNCIOS = 5_000_000;
+const POR_PAGINA_ANUNCIOS = 100; // a Steam responde 400 acima disso
+const MOEDA_BRL_ANUNCIO = 2007; // 2000 + código da carteira
 
-/** Itens que o usuário já colocou à venda (a página lista até `count`; a próxima começa em `start`). */
-export async function anuncios(f: typeof fetch, appid: string, start: number): Promise<PaginaAnuncios> {
-  exigir(ehAppid(appid) && Number.isSafeInteger(start) && start >= 0 && start <= 100_000, "anuncios");
-  let r: Response;
-  try {
-    r = await chamar(f, `${BASE}/market/mylistings/?start=${start}&count=100`);
-  } catch (e) {
-    if (e instanceof ErroFormato && /status 400/.test(e.message)) throw new ErroSessao();
-    throw e;
+const objeto = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+const inteiro = (v: unknown): number | null => {
+  const s = typeof v === "number" || typeof v === "string" ? String(v) : "";
+  return /^\d{1,12}$/.test(s) ? Number(s) : null;
+};
+
+function lerAnuncio(v: unknown): Anuncio {
+  const l = objeto(objeto(v)?.listing);
+  const a = objeto(l?.asset);
+  const d = objeto(objeto(v)?.description);
+  const listingId = String(l?.listingid ?? "");
+  const appid = String(a?.appid ?? "");
+  const contextid = String(a?.contextid ?? "");
+  const assetid = String(a?.id ?? "");
+  // um anúncio ilegível invalida a leitura: omiti-lo faria parecer que ele não existe
+  if (!/^\d{1,25}$/.test(listingId) || !ehAppid(appid) || !ehContext(contextid) || !/^\d{1,25}$/.test(assetid)) throw new ErroFormato("anúncio fora do formato");
+  const nome = d?.market_hash_name;
+  const [liquido, taxa] =
+    Number(l?.converted_currencyid) === MOEDA_BRL_ANUNCIO
+      ? [inteiro(l?.converted_price), inteiro(l?.converted_fee)]
+      : Number(l?.currencyid) === MOEDA_BRL_ANUNCIO
+        ? [inteiro(l?.price), inteiro(l?.fee)]
+        : [null, null];
+  const legivel = liquido !== null && taxa !== null;
+  return {
+    listingId,
+    appid,
+    contextid,
+    assetid,
+    nome: typeof nome === "string" && nome.length > 0 && nome.length <= 300 ? nome : null,
+    preco: legivel ? liquido + taxa : null,
+    liquido: legivel ? liquido : null,
+  };
+}
+
+/**
+ * Uma página dos anúncios do usuário, pela consulta que a página nova do Mercado usa (`QueryMyListings`; o antigo
+ * /market/mylistings/ passou a dar 404 em dez/2026). Só funciona com o fetch da própria página: a Steam responde
+ * 401 a outra origem (como a do background da extensão).
+ */
+export async function paginaDeAnuncios(f: typeof fetch, categoria: CategoriaAnuncio, start: number): Promise<{ total: number; lista: Anuncio[] }> {
+  exigir(Number.isSafeInteger(start) && start >= 0 && start <= 100_000, "anuncios");
+  const qp = JSON.stringify([start, POR_PAGINA_ANUNCIOS, { category: categoria, bGetAllData: true }]);
+  const r = await chamar(f, `${BASE}/market/actions?q=QueryMyListings&qp=${encodeURIComponent(qp)}`, {
+    redirect: "error",
+    headers: { "x-valve-request-type": "queryAction" },
+  });
+  const d = objeto((await json(r)).data);
+  if (d?.eResult !== 1) throw new ErroFormato("lista de anúncios sem sucesso");
+  const total = Number(d.cTotal);
+  const itens = arr(d.rgItems);
+  if (!Number.isSafeInteger(total) || total < 0 || !itens) throw new ErroFormato("lista de anúncios sem total");
+  if (itens.length === 0 && start < total) throw new ErroFormato("lista de anúncios veio vazia");
+  return { total, lista: itens.map(lerAnuncio) };
+}
+
+export interface OpcoesAnuncios {
+  maxPaginas: number;
+  /** folga entre páginas (limite de requisições da Steam) */
+  esperar: (ms: number) => Promise<void>;
+  /** true = não precisa de mais páginas */
+  parar?: (pagina: Anuncio[]) => boolean;
+}
+
+export const FOLGA_ANUNCIOS_MS = 1000;
+
+/** Todas as páginas de uma categoria. `completo` = false quando o teto de páginas cortou a lista. */
+export async function listarAnuncios(f: typeof fetch, categoria: CategoriaAnuncio, o: OpcoesAnuncios): Promise<{ lista: Anuncio[]; completo: boolean }> {
+  const lista: Anuncio[] = [];
+  for (let i = 0; i < o.maxPaginas; i++) {
+    if (i > 0) await o.esperar(FOLGA_ANUNCIOS_MS);
+    const p = await paginaDeAnuncios(f, categoria, i * POR_PAGINA_ANUNCIOS);
+    lista.push(...p.lista);
+    if (o.parar?.(p.lista) || (i + 1) * POR_PAGINA_ANUNCIOS >= p.total) return { lista, completo: true };
   }
-  const d = await json(r);
-  if (d.success !== true && d.success !== 1) throw new ErroFormato("mylistings sem success");
-  const total = Number(d.total_count);
-  if (!Number.isSafeInteger(total) || total < 0) throw new ErroFormato("mylistings sem total_count");
-  const hovers = typeof d.hovers === "string" ? d.hovers : "";
-  const html = typeof d.results_html === "string" && d.results_html.length <= MAX_HTML_ANUNCIOS ? d.results_html : "";
-  const itens: Record<string, number | null> = {};
-  const re = /mylisting_(\d{1,25})_name'\s*,\s*(\d{1,7})\s*,\s*'(\d{1,3})'\s*,\s*'(\d{1,15})'/g;
-  for (const m of hovers.matchAll(re)) {
-    if (m[2] !== appid) continue;
-    const ini = html.indexOf(`id="mylisting_${m[1]}"`);
-    let preco: number | null = null;
-    if (ini >= 0) {
-      // o próximo anúncio começa em `id="mylisting_<n>"`; os ids `_image`/`_name` ficam dentro do bloco atual
-      const resto = html.slice(ini + 10);
-      const prox = resto.search(/id="mylisting_\d+"/);
-      const bloco = prox >= 0 ? resto.slice(0, prox) : resto;
-      preco = textoParaCentavos(/This is the price the buyer pays\."\s*>\s*([^<]*)</.exec(bloco)?.[1]?.trim());
-    }
-    itens[`${appid}_${m[3]}_${m[4]}`] = preco;
+  return { lista, completo: false };
+}
+
+/**
+ * Preço anunciado de cada item do app já à venda (ativos, aguardando confirmação e em espera),
+ * por id de quadrado `appid_contexto_assetid`. Lança se qualquer leitura falhar.
+ */
+export async function precosAnunciados(f: typeof fetch, appid: string, esperar: OpcoesAnuncios["esperar"]): Promise<Record<string, number | null>> {
+  exigir(ehAppid(appid), "appid");
+  const saida: Record<string, number | null> = {};
+  for (const [i, categoria] of (["active", "pendingconfirmation", "onhold"] as const).entries()) {
+    if (i > 0) await esperar(FOLGA_ANUNCIOS_MS);
+    const { lista } = await listarAnuncios(f, categoria, { maxPaginas: 10, esperar });
+    for (const a of lista) if (a.appid === appid) saida[`${a.appid}_${a.contextid}_${a.assetid}`] = a.preco;
   }
-  return { total, itens };
+  return saida;
 }

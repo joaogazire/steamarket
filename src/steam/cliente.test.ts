@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { ErroLimite } from "../background/fila.ts";
 import {
-  ErroFormato, ErroRede, ErroSessao, anuncios, historico, inventario, itemNameId, ordens, removerAnuncio, textoParaCentavos, vender, visaoGeral,
+  ErroFormato, ErroRede, ErroSessao, historico, inventario, itemNameId, listarAnuncios, ordens, paginaDeAnuncios, precosAnunciados, removerAnuncio, textoParaCentavos, vender, visaoGeral,
 } from "./cliente.ts";
 
 const ler = (c: string) => readFileSync(c, "utf8");
@@ -143,33 +143,59 @@ describe("vender: faixa de preço", () => {
   });
 });
 
-describe("anuncios (/market/mylistings, formato real de 11/11/2026)", () => {
-  it("devolve, por id de quadrado appid_contexto_assetid, o preço anunciado em centavos", async () => {
-    const r = await anuncios(fetcher(json("fixtures/real/mylistings-estrutura.json")), "730", 0);
+describe("anúncios (QueryMyListings, estrutura real de 18/12/2026)", () => {
+  const fixture = () => JSON.parse(ler("fixtures/real/querymylistings-estrutura.json"));
+  const semEspera = async () => undefined;
+  const pagina = (total: number, itens: unknown[] = fixture().data.rgItems) => resp({ data: { eResult: 1, rgItems: itens, cTotal: total } });
+
+  it("pede à consulta nova com o cabeçalho dela e lê preço do comprador, líquido e nome", async () => {
+    const f = fetcher(json("fixtures/real/querymylistings-estrutura.json"));
+    const r = await paginaDeAnuncios(f, "active", 0);
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    const u = new URL(url);
+    expect(u.pathname).toBe("/market/actions");
+    expect(u.searchParams.get("q")).toBe("QueryMyListings");
+    expect(JSON.parse(u.searchParams.get("qp")!)).toEqual([0, 100, { category: "active", bGetAllData: true }]);
+    expect(new Headers(init.headers).get("x-valve-request-type")).toBe("queryAction");
+    expect(init.method ?? "GET").toBe("GET");
     expect(r.total).toBe(3);
-    expect(r.itens).toEqual({ "730_2_900000001": 3500, "730_2_900000002": 123450 });
+    expect(r.lista[0]).toEqual({ listingId: "111", appid: "730", contextid: "2", assetid: "900000001", nome: "Sticker | Exemplo | Paris 2023", preco: 575, liquido: 500 });
   });
-  it("só inclui o app pedido", async () => {
-    const r = await anuncios(fetcher(json("fixtures/real/mylistings-estrutura.json")), "753", 0);
-    expect(r.itens).toEqual({ "753_6_900000003": 7 });
+  it("aceita assetid de 18 dígitos (existe na conta real, ex.: jogo Banana)", async () => {
+    const itens = fixture().data.rgItems;
+    itens[0].listing.asset.id = "619916869494130646";
+    expect((await paginaDeAnuncios(fetcher(pagina(3, itens)), "active", 0)).lista[0]!.assetid).toBe("619916869494130646");
   });
-  it("sem preço legível, o item continua listado com preço null", async () => {
-    const d = JSON.parse(readFileSync("fixtures/real/mylistings-estrutura.json", "utf8"));
-    d.results_html = "<div id=\"mylisting_111\">sem preço</div>";
-    const r = await anuncios(fetcher(resp(JSON.stringify(d))), "730", 0);
-    expect(r.itens["730_2_900000001"]).toBeNull();
+  it("preço em outra moeda fica null", async () => {
+    const itens = fixture().data.rgItems;
+    Object.assign(itens[0].listing, { currencyid: "2001", converted_currencyid: "2001" });
+    expect((await paginaDeAnuncios(fetcher(pagina(3, itens)), "active", 0)).lista[0]!.preco).toBeNull();
   });
-  it("sem login (400) vira ErroSessao; sem success vira ErroFormato; parâmetros inválidos são recusados", async () => {
-    await expect(anuncios(fetcher(resp("[]", 400)), "730", 0)).rejects.toBeInstanceOf(ErroSessao);
-    await expect(anuncios(fetcher(resp('{"success":false}')), "730", 0)).rejects.toBeInstanceOf(ErroFormato);
-    await expect(anuncios(fetcher(resp("{}")), "73x", 0)).rejects.toBeInstanceOf(ErroFormato);
-    await expect(anuncios(fetcher(resp("{}")), "730", -1)).rejects.toBeInstanceOf(ErroFormato);
+  it("qualquer falha lança: nunca vira lista vazia", async () => {
+    const ler1 = (r: Response) => paginaDeAnuncios(fetcher(r), "active", 0);
+    await expect(ler1(resp("<html>", 404))).rejects.toThrow("status 404");
+    await expect(ler1(resp("", 401))).rejects.toBeInstanceOf(ErroSessao);
+    await expect(ler1(resp({ data: { eResult: 8, rgItems: [], cTotal: 0 } }))).rejects.toBeInstanceOf(ErroFormato);
+    await expect(ler1(resp({ success: true }))).rejects.toBeInstanceOf(ErroFormato);
+    await expect(ler1(pagina(5, []))).rejects.toBeInstanceOf(ErroFormato);
+    await expect(ler1(pagina(1, [{ listing: {} }]))).rejects.toBeInstanceOf(ErroFormato);
   });
-  it("assetid ou contexto fora do formato no texto de hovers é ignorado", async () => {
-    const d = JSON.parse(readFileSync("fixtures/real/mylistings-estrutura.json", "utf8"));
-    d.hovers = "CreateItemHoverFromContainer( g_rgAssets, 'mylisting_1_name', 730, '2', '<script>', 1 );";
-    const r = await anuncios(fetcher(resp(JSON.stringify(d))), "730", 0);
-    expect(r.itens).toEqual({});
+  it("pagina de 100 em 100, avisa quando o teto corta e para quando acha", async () => {
+    const tres = () => fetcher(pagina(250), pagina(250), pagina(250));
+    const f = tres();
+    expect((await listarAnuncios(f, "active", { maxPaginas: 5, esperar: semEspera })).completo).toBe(true);
+    expect(f).toHaveBeenCalledTimes(3);
+    expect((await listarAnuncios(tres(), "active", { maxPaginas: 2, esperar: semEspera })).completo).toBe(false);
+    const g = tres();
+    await listarAnuncios(g, "active", { maxPaginas: 5, esperar: semEspera, parar: () => true });
+    expect(g).toHaveBeenCalledTimes(1);
+  });
+  it("precosAnunciados junta ativos, aguardando e em espera, só do app pedido", async () => {
+    const [a, , c] = fixture().data.rgItems;
+    const f = fetcher(pagina(1, [a]), pagina(1, [c]), pagina(0, []));
+    expect(await precosAnunciados(f, "730", semEspera)).toEqual({ "730_2_900000001": 575 });
+    expect(f).toHaveBeenCalledTimes(3);
+    await expect(precosAnunciados(fetcher(pagina(0, []), resp("", 404)), "730", semEspera)).rejects.toBeInstanceOf(ErroFormato);
   });
 });
 

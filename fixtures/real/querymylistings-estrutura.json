@@ -1,0 +1,113 @@
+{
+ "data": {
+  "eResult": 1,
+  "cTotal": 3,
+  "rgItems": [
+   {
+    "listing": {
+     "listingid": "111",
+     "time_created": 1797200698,
+     "asset": {
+      "currency": false,
+      "appid": 730,
+      "contextid": "2",
+      "id": "900000001",
+      "classid": "1",
+      "instanceid": "0",
+      "amount": "1",
+      "status": 10
+     },
+     "price": "500",
+     "fee": "75",
+     "currencyid": "2007",
+     "converted_price": "500",
+     "converted_fee": "75",
+     "converted_currencyid": "2007",
+     "status": 1,
+     "active": true
+    },
+    "description": {
+     "appid": 730,
+     "classid": "1",
+     "instanceid": "0",
+     "name": "Sticker | Exemplo | Paris 2023",
+     "market_hash_name": "Sticker | Exemplo | Paris 2023",
+     "market_bucket_group_id": "G0000000000"
+    },
+    "recent_price": 374,
+    "recent_price_currency": 7,
+    "market_low": 379
+   },
+   {
+    "listing": {
+     "listingid": "222",
+     "time_created": 1797200698,
+     "asset": {
+      "currency": false,
+      "appid": 730,
+      "contextid": "2",
+      "id": "900000002",
+      "classid": "1",
+      "instanceid": "0",
+      "amount": "1",
+      "status": 10
+     },
+     "price": "2000",
+     "fee": "300",
+     "currencyid": "2007",
+     "converted_price": "2000",
+     "converted_fee": "300",
+     "converted_currencyid": "2007",
+     "status": 1,
+     "active": true
+    },
+    "description": {
+     "appid": 730,
+     "classid": "1",
+     "instanceid": "0",
+     "name": "Exemplo Souvenir Package",
+     "market_hash_name": "Exemplo Souvenir Package",
+     "market_bucket_group_id": "G0000000000"
+    },
+    "recent_price": 374,
+    "recent_price_currency": 7,
+    "market_low": 379
+   },
+   {
+    "listing": {
+     "listingid": "333",
+     "time_created": 1797200698,
+     "asset": {
+      "currency": false,
+      "appid": 753,
+      "contextid": "6",
+      "id": "900000003",
+      "classid": "1",
+      "instanceid": "0",
+      "amount": "1",
+      "status": 10
+     },
+     "price": "5",
+     "fee": "2",
+     "currencyid": "2007",
+     "converted_price": "5",
+     "converted_fee": "2",
+     "converted_currencyid": "2007",
+     "status": 1,
+     "active": true
+    },
+    "description": {
+     "appid": 753,
+     "classid": "1",
+     "instanceid": "0",
+     "name": "1-Exemplo",
+     "market_hash_name": "1-Exemplo",
+     "market_bucket_group_id": "G0000000000"
+    },
+    "recent_price": 374,
+    "recent_price_currency": 7,
+    "market_low": 379
+   }
+  ]
+ }
+}

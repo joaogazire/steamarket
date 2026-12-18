@@ -44,6 +44,14 @@ describe("totais na caixa do steamarket, na barra das abas", () => {
     expect(a.textContent).toContain("R$ 3.527,00");
     expect(a.textContent).toContain("R$ 3.059,00");
   });
+  it("falha na leitura: avisa e não mostra valor nenhum", () => {
+    document.body.innerHTML = pagina();
+    montarTotais(document)!.falhou();
+    const a = document.querySelector(".sv-tot-anunciado")!;
+    expect(a.textContent).toBe("Anúncios: não consegui ler agora");
+    expect(a.textContent).not.toContain("R$");
+    expect(document.querySelector(".sv-tot-sugerido")).toBeNull();
+  });
   it("monta uma vez só; repetir apenas atualiza; sem as abas não monta", () => {
     document.body.innerHTML = pagina();
     montarTotais(document)!.atualizar(estado());

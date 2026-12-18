@@ -50,9 +50,11 @@ Não confirmado:
 - `item_nameid`: `/market/listings/730/<item>` respondeu **302** nos 3 itens (redirect manual, sem seguir) e, em nova tentativa, 429. A origem do 302 e o formato da página ficam abertos; ordens (maior ordem de compra) dependem disso.
 - `sellitem` (Referer, formato do preço líquido) e o limite real de requisições seguem sem teste.
 
-## `/market/mylistings/?start=0&count=100` (real, 11/11/2026)
-JSON: `success`, `pagesize`, `total_count`, `start`, `assets{appid{contextid{assetid:{id,...}}}}`, `hovers` (texto JS com
-`CreateItemHoverFromContainer( g_rgAssets, 'mylisting_<listingid>_name', <appid>, '<ctx>', '<assetid>', 1 )`) e `results_html`
-(preço que o comprador paga no `<span title="This is the price the buyer pays.">`). Os itens listados NÃO vêm em
-`/inventory/` (308 vs 441 na aba), mas aparecem na grade da página com o assetid do anúncio.
-`fixtures/real/mylistings-estrutura.json` tem a mesma estrutura com ids e preços fictícios.
+## Anúncios: `GET /market/actions?q=QueryMyListings&qp=[start,count,{category,bGetAllData:true}]` (real, 18/12/2026)
+
+- `/market/mylistings/` passou a dar 404 (logado também).
+- Exige o cabeçalho `x-valve-request-type: queryAction` e a origem da própria Steam (outra origem leva 401).
+- `count` aceita até 100 (10 e 500 deram 400). `category`: `active`, `pendingconfirmation`, `onhold`.
+- Resposta: `{data:{eResult,cTotal,rgItems:[{listing,description,recent_price,market_low}]}}`; `price` é o líquido e `fee` as taxas (strings, centavos); moeda 2007 = BRL.
+- Links das linhas do CS2 usam o código do grupo (`/market/listings/730/G18B9…`); o nome vem de `description.market_hash_name`.
+- `fixtures/real/querymylistings-estrutura.json` tem a mesma estrutura com ids e preços fictícios.

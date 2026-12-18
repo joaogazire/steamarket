@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { REGRA_PADRAO, type Ativo } from "../core/tipos.ts";
+import { tx } from "../core/i18n.ts";
 import { relistarAnuncio, type DepsRelistar } from "./relistar.ts";
 
 const ativo = (id: string, nome = "Item X", marketable = true): Ativo => ({ assetid: id, appid: 730, contextid: "2", market_hash_name: nome, marketable });
@@ -150,6 +151,13 @@ describe("relistarAnuncio", () => {
     const d = deps({ anuncio: vi.fn(async () => { throw new Error("429"); }) });
     expect((await relistarAnuncio(d, pedido)).ok).toBe(false);
     expect(d.remover).not.toHaveBeenCalled();
+  });
+  it("leitura dos anúncios falha depois de remover: não diz que vendeu nem que removeu, e não lista", async () => {
+    let leituras = 0;
+    const d = deps({ anuncio: vi.fn(async () => { if (++leituras > 1) throw new Error("404"); return "730:Item X"; }) });
+    const r = await relistarAnuncio(d, pedido);
+    expect(r).toEqual({ ok: false, motivo: tx().relistarSemLeitura });
+    expect(d.vender).not.toHaveBeenCalled();
   });
   it("falha ao ler o inventário antes de remover: não remove", async () => {
     const d = deps({ inventario: vi.fn(async () => { throw new Error("429"); }) });
