@@ -32,6 +32,8 @@ const ehSteamid = (s: string) => /^\d{17}$/.test(s);
 const ehAppid = (s: string) => /^\d{1,7}$/.test(s);
 const ehContext = (s: string) => /^\d{1,3}$/.test(s);
 const ehNumero = (s: string) => /^\d{1,15}$/.test(s);
+/** id de item: cresce sem parar e alguns jogos já passam de 18 dígitos (ex.: Banana) */
+export const ehAssetid = (s: string) => /^\d{1,25}$/.test(s);
 function exigir(ok: boolean, o: string): void {
   if (!ok) throw new ErroFormato(`parâmetro inválido (${o})`);
 }
@@ -122,7 +124,7 @@ export async function inventario(f: typeof fetch, steamid: string, appid: string
     }
     if (!d.more_items) return saida;
     inicio = String(d.last_assetid ?? "");
-    exigir(ehNumero(inicio), "last_assetid");
+    exigir(ehAssetid(inicio), "last_assetid");
   }
   throw new ErroFormato("inventário com páginas demais");
 }
@@ -197,7 +199,7 @@ export async function vender(f: typeof fetch, ctx: ContextoVenda, ativo: Ativo, 
   if (!Number.isSafeInteger(liquidoCentavos) || liquidoCentavos <= 0) throw new Error(`preço inválido: ${liquidoCentavos}`);
   if (liquidoCentavos > MAX_LIQUIDO_CENTAVOS) throw new Error(`preço fora da faixa: ${liquidoCentavos}`);
   exigir(ehSteamid(ctx.steamid) && /^[A-Za-z0-9]{1,64}$/.test(ctx.sessionid), "contexto de venda");
-  exigir(ehAppid(String(ativo.appid)) && ehContext(ativo.contextid) && ehNumero(ativo.assetid), "ativo");
+  exigir(ehAppid(String(ativo.appid)) && ehContext(ativo.contextid) && ehAssetid(ativo.assetid), "ativo");
   const corpo = new URLSearchParams({
     sessionid: ctx.sessionid,
     appid: String(ativo.appid),
@@ -278,7 +280,7 @@ function lerAnuncio(v: unknown): Anuncio {
   const contextid = String(a?.contextid ?? "");
   const assetid = String(a?.id ?? "");
   // um anúncio ilegível invalida a leitura: omiti-lo faria parecer que ele não existe
-  if (!/^\d{1,25}$/.test(listingId) || !ehAppid(appid) || !ehContext(contextid) || !/^\d{1,25}$/.test(assetid)) throw new ErroFormato("anúncio fora do formato");
+  if (!/^\d{1,25}$/.test(listingId) || !ehAppid(appid) || !ehContext(contextid) || !ehAssetid(assetid)) throw new ErroFormato("anúncio fora do formato");
   const nome = d?.market_hash_name;
   const [liquido, taxa] =
     Number(l?.converted_currencyid) === MOEDA_BRL_ANUNCIO

@@ -126,7 +126,7 @@ export function marcarListados(
 /** Id do quadrado da Steam (`appid_contextid_assetid`) sob o alvo do clique, ou null. */
 export function idDoQuadrado(alvo: EventTarget | null): string | null {
   const el = alvo instanceof Element ? alvo.closest(".item") : null;
-  return el && /^\d{1,7}_\d{1,3}_\d{1,15}$/.test(el.id) ? el.id : null;
+  return el && /^\d{1,7}_\d{1,3}_\d{1,25}$/.test(el.id) ? el.id : null;
 }
 
 function garantirEstilo(doc: Document): void {

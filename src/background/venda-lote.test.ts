@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Ativo } from "../core/tipos.ts";
 import { ErroLimite, criarFila } from "./fila.ts";
-import { iniciarLote } from "./venda-lote.ts";
+import { iniciarLote, validarPedidoLote } from "./venda-lote.ts";
 import { ErroFormato, ErroSessao, type ResultadoVenda } from "../steam/cliente.ts";
 
 const ativos: Ativo[] = ["1", "2", "3"].map((id) => ({ assetid: id, appid: 730, contextid: "2", market_hash_name: "x", marketable: true }));
@@ -156,7 +156,6 @@ describe("iniciarLote SEL-01..04", () => {
   });
 });
 
-import { validarPedidoLote } from "./venda-lote.ts";
 
 describe("validarPedidoLote (mensagem vinda do painel)", () => {
   const ok = {
@@ -192,5 +191,12 @@ describe("iniciarLote: cancelar limpa a fila do lote (SEL-02)", () => {
     lote.cancelar();
     await lote.concluido;
     expect(espia).toHaveBeenCalledWith("lote-x");
+  });
+});
+
+describe("id longo", () => {
+  it("aceita assetid de 18 dígitos (Banana)", () => {
+    const pedido = validarPedidoLote({ loteId: "l1", sessionid: "abc", steamid: "76561198000000000", liquido: 5, ativos: [{ assetid: "619916869494130646", appid: 2923300, contextid: "2" }] });
+    expect(pedido?.ativos[0]?.assetid).toBe("619916869494130646");
   });
 });
