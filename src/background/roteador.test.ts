@@ -17,10 +17,6 @@ function cacheMemoria(agora: () => number = () => 0): Cache {
 }
 const filaDireta = () => ({ enfileirar: <T,>(t: () => Promise<T>) => t(), cancelar: vi.fn() });
 const steamOk = () => ({
-  anuncios: vi.fn(async (_appid: string, start: number) =>
-    start === 0
-      ? { total: 150, itens: { "730_2_1": 100, "730_2_2": null } as Record<string, number | null> }
-      : { total: 150, itens: { "730_2_3": 300 } as Record<string, number | null> }),
   inventario: vi.fn(async () => []),
   historico: vi.fn(async () => [{ t: 1, preco: 100, volume: 5 }]),
   visaoGeral: vi.fn(async () => ({ menorAnuncio: 120, mediana: 110, volume: 9 })),
@@ -202,33 +198,6 @@ describe("roteador: falha do item_nameid é lembrada por um tempo", () => {
     agora += 11 * 60_000;
     await r.tratar({ ...msg, grupoId: "g2" });
     expect(steam.itemNameId).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe("roteador: anuncios (itens já listados)", () => {
-  const pedido = { tipo: "anuncios" as const, appid: "730", grupoId: "730_2" };
-  it("junta todas as páginas (100 por vez) e devolve id do quadrado → preço", async () => {
-    const steam = steamOk();
-    const r = criarRoteador({ fila: filaDireta(), cache: cacheMemoria(), steam });
-    expect(await r.tratar(pedido)).toEqual({ ok: true, dados: { "730_2_1": 100, "730_2_2": null, "730_2_3": 300 } });
-    expect(steam.anuncios.mock.calls.map((c) => c[1])).toEqual([0, 100]);
-  });
-  it("nunca passa de 10 páginas, mesmo que o total anunciado seja enorme", async () => {
-    const steam = steamOk();
-    steam.anuncios.mockImplementation(async (_a: string, start: number) => ({ total: 10 ** 9, itens: { [`730_2_${start}`]: 1 } }));
-    const r = criarRoteador({ fila: filaDireta(), cache: cacheMemoria(), steam });
-    await r.tratar(pedido);
-    expect(steam.anuncios).toHaveBeenCalledTimes(10);
-  });
-  it("erro de sessão na lista de anúncios vira erro de sessão", async () => {
-    const steam = steamOk();
-    steam.anuncios.mockRejectedValue(new ErroSessao());
-    const r = criarRoteador({ fila: filaDireta(), cache: cacheMemoria(), steam });
-    expect(await r.tratar(pedido)).toMatchObject({ ok: false, erro: "sessao" });
-  });
-  it("rejeita appid fora do formato", async () => {
-    const r = criarRoteador({ fila: filaDireta(), cache: cacheMemoria(), steam: steamOk() });
-    expect(await r.tratar({ ...pedido, appid: "73x" })).toMatchObject({ ok: false, erro: "formato" });
   });
 });
 

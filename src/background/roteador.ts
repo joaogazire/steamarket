@@ -1,6 +1,6 @@
 /** Recebe mensagens do painel, passa pela fila e pelo cache e responde (PRC-01, PRC-02, PRC-03). */
 import type { Ativo, Ponto } from "../core/tipos.ts";
-import { ErroFormato, ErroRede, ErroSessao, type Ordens, type PaginaAnuncios, type VisaoGeral } from "../steam/cliente.ts";
+import { ErroFormato, ErroRede, ErroSessao, type Ordens, type VisaoGeral } from "../steam/cliente.ts";
 import type { Cache } from "./cache.ts";
 import { APP_COM_TABELA, centavosPara, type TabelaMassa } from "./precos-massa.ts";
 import { ErroCancelado, ErroLimite, type Fila, type Prioridade } from "./fila.ts";
@@ -11,12 +11,10 @@ export interface Steam {
   visaoGeral(appid: string, nome: string, moeda: number): Promise<VisaoGeral>;
   ordens(nameId: string, moeda: number, pais: string): Promise<Ordens>;
   itemNameId(appid: string, nome: string): Promise<string>;
-  anuncios(appid: string, start: number): Promise<PaginaAnuncios>;
 }
 
 export type Mensagem =
   | { tipo: "preco"; appid: string; nome: string; moeda: number; pais: string; grupoId: string }
-  | { tipo: "anuncios"; appid: string; grupoId: string }
   | { tipo: "historico"; appid: string; nome: string; grupoId: string; prioridade?: "baixa" }
   | { tipo: "inventario"; steamid: string; appid: string; contextid: string; grupoId: string; prioridade?: "baixa" }
   | { tipo: "precos-massa"; appid: string; nomes: string[]; moeda: number; grupoId: string }
@@ -44,7 +42,6 @@ export interface Dependencias {
 const HORA = 3_600_000;
 const CINCO_MIN = 300_000;
 const DEZ_MIN = 600_000;
-const MAX_PAGINAS_ANUNCIOS = 10;
 const SEIS_HORAS = 6 * HORA;
 /** Histórico de preços: 24 h (pricehistory é o pedido mais lento; a coluna ÚLTIMAS aceita até um dia de atraso). */
 const VALIDADE_HISTORICO = 24 * HORA;
@@ -66,9 +63,6 @@ function validar(m: unknown): Mensagem | null {
     typeof x.appid === "string" && /^\d{1,7}$/.test(x.appid) &&
     typeof x.contextid === "string" && /^\d{1,3}$/.test(x.contextid)
   ) {
-    return x as unknown as Mensagem;
-  }
-  if (x.tipo === "anuncios" && grupoOk && typeof x.appid === "string" && /^\d{1,7}$/.test(x.appid)) {
     return x as unknown as Mensagem;
   }
   if (
@@ -180,16 +174,6 @@ export function criarRoteador({ fila, cache, steam, precosMassa, agora = Date.no
         if (m.tipo === "precos-massa") {
           if (m.appid !== APP_COM_TABELA || !precosMassa) return { ok: true, dados: {} };
           return { ok: true, dados: centavosPara(m.nomes, await obterTabela(precosMassa), m.moeda) };
-        }
-        if (m.tipo === "anuncios") {
-          const itens: Record<string, number | null> = {};
-          for (let i = 0; i < MAX_PAGINAS_ANUNCIOS; i++) {
-            const inicio = i * 100;
-            const pag = await fila.enfileirar(() => steam.anuncios(m.appid, inicio), m.grupoId);
-            Object.assign(itens, pag.itens);
-            if (inicio + 100 >= pag.total) break;
-          }
-          return { ok: true, dados: itens };
         }
         const obterHistorico = (p: Prioridade) =>
           via(`hist:${m.appid}:${m.nome}`, VALIDADE_HISTORICO, m.grupoId, () => steam.historico(m.appid, m.nome), undefined, p);

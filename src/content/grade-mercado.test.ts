@@ -96,6 +96,10 @@ describe("dadosDoFiber (props do React, valores da página = não confiáveis)",
   it("lê listingid, preço do comprador (price + fee), líquido, criação e seção", () => {
     expect(dadosDoFiber(ok, "active")).toEqual({ listingId: "8649020545109982964", preco: 50, liquido: 38, criado: 1794697102000, secao: "active" });
   });
+  it("usa o market_hash_name da descrição (o link novo do CS2 traz um código do grupo)", () => {
+    const com = { ...ok, description: { market_hash_name: "Sticker | X" } };
+    expect(dadosDoFiber(com, "active")?.nome).toBe("Sticker | X");
+  });
   it("listingid fora do formato ou preço inválido: null", () => {
     expect(dadosDoFiber({ listing: { ...ok.listing, listingid: "1'],*" } }, "active")).toBeNull();
     expect(dadosDoFiber({ listing: { ...ok.listing, price: "-5" } }, "active")).toBeNull();

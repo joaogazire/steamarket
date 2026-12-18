@@ -23,7 +23,7 @@ import { chaveDeOrdem as chaveOrdem, fotografarPrecos, proximoParaRefinar } from
 import { criarTodasPaginas, recarregarImagens } from "./paginas-steam.ts";
 import { tratarPorta } from "./porta.ts";
 import type { DadosPreco } from "../background/roteador.ts";
-import { ErroSessao, vender } from "../steam/cliente.ts";
+import { ErroSessao, vender, precosAnunciados } from "../steam/cliente.ts";
 import { ErroLimite } from "../background/fila.ts";
 import { fetchDaPagina } from "./fetch-pagina.ts";
 
@@ -182,7 +182,7 @@ async function principal(): Promise<void> {
   let paginasDe: unknown = null;
   let paginasN = -1;
 
-  /** Listados = itens que a página marca como "On Market" (+ mylistings, que traz o preço anunciado). */
+  /** Listados = itens que a página marca como "On Market" (+ a consulta de anúncios, que traz o preço anunciado). */
   function reaplicar(): void {
     posicionar(painel!.el, document);
     // A Steam cria as páginas da grade sob demanda; para mandar os listados ao fim, todas precisam existir.
@@ -397,18 +397,25 @@ async function principal(): Promise<void> {
       aviso(tx().precosRapidosIndisponiveis(mensagemDe(massa)), 10000);
     }
     // Preço anunciado dos itens já à venda (pelo assetid; o contexto da grade pode ser 2 ou 16).
-    const an = await enviar({ tipo: "anuncios", appid: app.appid, grupoId: jogoId });
+    // Sai da própria página (a Steam recusa a consulta vinda do background).
+    let an: Record<string, number | null> | null = null;
+    let falhaAnuncios = "";
+    try {
+      an = await precosAnunciados(fetchVenda, app.appid, (ms) => new Promise((ok) => setTimeout(ok, ms)));
+    } catch (e) {
+      falhaAnuncios = e instanceof Error ? e.message : String(e);
+    }
     if (meu !== seqCarregar || painel!.jogoAtual() !== jogoId) return;
-    if (an.ok && an.dados) {
+    if (an) {
       const assetDe = (id: string) => id.slice(id.lastIndexOf("_") + 1);
       const conhecidos = new Map([...listados.keys()].map((id) => [assetDe(id), id]));
-      for (const [id, preco] of Object.entries(an.dados as Record<string, number | null>)) {
+      for (const [id, preco] of Object.entries(an)) {
         listados.set(conhecidos.get(assetDe(id)) ?? id, preco);
       }
       congelarOrdem();
       reaplicar();
-    } else if (!an.ok) {
-      aviso(tx().naoLeuListados(mensagemDe(an)), 15000);
+    } else {
+      aviso(tx().naoLeuListados(falhaAnuncios), 15000);
     }
     statusFrente(""); // carregou: o status some (só volta para erro ou limite da Steam)
     // O histórico da Steam (lento, 3 s por item) só para a página da grade que está na tela.

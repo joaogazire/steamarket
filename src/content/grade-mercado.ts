@@ -36,6 +36,8 @@ export interface DadosFiber {
   liquido: number;
   criado: number | null;
   secao: string | null;
+  /** market_hash_name; o link das linhas novas traz um código do grupo (G18B9…) em vez do nome, no CS2 */
+  nome?: string;
 }
 
 export interface SugestaoMercado {
@@ -104,6 +106,7 @@ export function lerAnuncios(doc: Document, props?: (row: HTMLElement) => DadosFi
       saida.push({
         row,
         ...link,
+        nome: f?.nome ?? link.nome,
         preco: f?.preco ?? preco,
         liquido: f?.liquido ?? liquido,
         listingId: f?.listingId ?? null,
@@ -137,7 +140,9 @@ export function dadosDoFiber(activeListing: unknown, secao: unknown): DadosFiber
   const taxa = centavos(fee);
   if (liquido === null || taxa === null) return null;
   const t = typeof time_created === "number" && Number.isSafeInteger(time_created) && time_created > 0 ? time_created * 1000 : null;
-  return { listingId: listingid, preco: liquido + taxa, liquido, criado: t, secao: typeof secao === "string" && SECOES.has(secao) ? secao : null };
+  const n = (activeListing as { description?: { market_hash_name?: unknown } }).description?.market_hash_name;
+  const nome = typeof n === "string" && n.length > 0 && n.length <= 300 ? { nome: n } : {};
+  return { ...nome, listingId: listingid, preco: liquido + taxa, liquido, criado: t, secao: typeof secao === "string" && SECOES.has(secao) ? secao : null };
 }
 
 // ---- colunas novas: trilhas do grid entre price e recent ----

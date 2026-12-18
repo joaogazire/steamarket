@@ -16,7 +16,7 @@ export interface DepsRelistar {
   inventario(): Promise<Ativo[]>;
   vender(ativo: Ativo, liquidoCentavos: number): Promise<ResultadoVenda>;
   esperar(ms: number): Promise<void>;
-  /** chave appid:nome do anúncio ativo com esse id (lida de /market/mylistings), ou null se ele não existe mais */
+  /** chave appid:nome do anúncio ativo com esse id ou null se ele não existe mais; lança se a leitura falhar */
   anuncio(listingId: string): Promise<string | null>;
 }
 
@@ -79,7 +79,7 @@ export async function relistarAnuncio(d: DepsRelistar, p: PedidoRelistar): Promi
     return { ok: false, motivo: tx().relistarFalha(msg(e)) };
   }
   let item: Ativo | undefined;
-  /** o anúncio já não aparece em mylistings (removido ou vendido) */
+  /** o anúncio já não aparece na lista (lida com sucesso) (removido ou vendido) */
   let sumiu = false;
   /** alguma releitura dos anúncios respondeu (falha de leitura não é o mesmo que "continua lá" nem que "sumiu") */
   let leu = false;
