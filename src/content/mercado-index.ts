@@ -6,7 +6,8 @@
 import type { Resposta } from "../background/roteador.ts";
 import { definirIdioma, idioma, lerIdioma, tx, type Idioma } from "../core/i18n.ts";
 import { caixaMercado, montarLogoMercado } from "./logo-mercado.ts";
-import { relistarAnuncio } from "./relistar.ts";
+import { relistarAnuncio, retomarRelistagem, type DepsRelistar, type Pendencia, type ResultadoRelistar } from "./relistar.ts";
+import { criarPendentes } from "./pendentes.ts";
 import { montarTotais, type Totais } from "./totais-mercado.ts";
 import { totalAnunciado, totalSugerido } from "../core/totais-anuncios.ts";
 import { inventario as inventarioDe, listarAnuncios, removerAnuncio, vender, type Anuncio } from "../steam/cliente.ts";
@@ -125,8 +126,50 @@ async function principal(): Promise<void> {
   const anunciosAtivos = (parar?: (pagina: Anuncio[]) => boolean) =>
     listarAnuncios(fetchPagina, "active", { maxPaginas: MAX_PAGINAS, esperar: (ms) => new Promise((ok) => setTimeout(ok, ms)), parar });
 
+  /** Dependências do relistar para um item (a linha na tela ou uma pendência guardada). */
+  function depsRelistar(a: { appid: string; nome: string; contextid?: string }): DepsRelistar {
+    const ctxVenda = { sessionid: ctx!.sessionid, steamid: ctx!.steamid };
+    const contextid = a.appid === "753" ? "6" : "2"; // itens da comunidade (753) vivem no contexto 6
+    return {
+      regra: ctx!.regra,
+      travar: !semTrava,
+      menorAnuncio: async () => {
+        const resp = await enviar({ tipo: "preco", appid: a.appid, nome: a.nome, moeda: ctx!.moeda, pais: ctx!.pais, grupoId: GRUPO });
+        if (!resp.ok) throw new Error(resp.mensagem ?? resp.erro ?? tx().erroInterno);
+        return (resp.dados as DadosPreco).visao.menorAnuncio;
+      },
+      remover: (id) => removerAnuncio(fetchPagina, ctxVenda, id),
+      inventario: () => inventarioDe(fetchPagina, ctx!.steamid, a.appid, contextid),
+      vender: (ativo, liquido) => vender(fetchPagina, ctxVenda, ativo, liquido),
+      esperar: (ms) => new Promise((ok) => setTimeout(ok, ms)),
+      anuncio: async (id) => {
+        // confere o anúncio em todas as páginas; erro de rede/formato aborta o relistar
+        const { lista, completo } = await anunciosAtivos((p) => p.some((x) => x.listingId === id));
+        const achado = lista.some((x) => x.listingId === id);
+        // lista cortada no teto de páginas: "não achei" não quer dizer que o anúncio sumiu
+        if (!achado && !completo) throw new Error(tx().anunciosIncompletos);
+        return chaveDoAnuncio(lista, id);
+      },
+      guardar: (p) => pendentes.guardar(p),
+      esquecer: (id) => pendentes.esquecer(id),
+    };
+  }
+
+  /** um relistar por vez (linha ou pendência) */
   let relistando = false;
-  /** Remove o anúncio e lista o item de novo pelo preço sugerido (um por vez). */
+  const pendentes = criarPendentes(document, browser.storage.local, ctx.steamid, async (p: Pendencia): Promise<ResultadoRelistar | null> => {
+    if (relistando) return null;
+    relistando = true;
+    try {
+      return await retomarRelistagem(depsRelistar(p), p);
+    } finally {
+      relistando = false;
+      pendentes.terminou(p.listingId);
+    }
+  });
+  await pendentes.carregar();
+
+  /** Remove o anúncio e lista o item de novo pelo preço sugerido. */
   async function relistar(a: AnuncioLinha): Promise<void> {
     if (relistando || !a.listingId) return;
     const listingId = a.listingId;
@@ -137,34 +180,18 @@ async function principal(): Promise<void> {
     const q = s?.q ?? 0.5;
     if (preco === null || !Number.isSafeInteger(preco) || preco <= 0) return;
     relistando = true;
+    pendentes.ocupar(listingId);
     textoRelistar(a.row, "…", true);
-    const ctxVenda = { sessionid: ctx!.sessionid, steamid: ctx!.steamid };
-    const contextid = a.appid === "753" ? "6" : "2"; // itens da comunidade (753) vivem no contexto 6
     try {
-      const r = await relistarAnuncio(
-        {
-          regra: ctx!.regra,
-          travar: !semTrava,
-          menorAnuncio: async () => {
-            const resp = await enviar({ tipo: "preco", appid: a.appid, nome: a.nome, moeda: ctx!.moeda, pais: ctx!.pais, grupoId: GRUPO });
-            if (!resp.ok) throw new Error(resp.mensagem ?? resp.erro ?? tx().erroInterno);
-            return (resp.dados as DadosPreco).visao.menorAnuncio;
-          },
-          remover: (id) => removerAnuncio(fetchPagina, ctxVenda, id),
-          inventario: () => inventarioDe(fetchPagina, ctx!.steamid, a.appid, contextid),
-          vender: (ativo, liquido) => vender(fetchPagina, ctxVenda, ativo, liquido),
-          esperar: (ms) => new Promise((ok) => setTimeout(ok, ms)),
-          anuncio: async (id) => {
-            // confere o anúncio em todas as páginas; erro de rede/formato aborta o relistar
-            const { lista, completo } = await anunciosAtivos((p) => p.some((x) => x.listingId === id));
-            const achado = lista.some((x) => x.listingId === id);
-            // lista cortada no teto de páginas: "não achei" não quer dizer que o anúncio sumiu
-            if (!achado && !completo) throw new Error(tx().anunciosIncompletos);
-            return chaveDoAnuncio(lista, id);
-          },
-        },
-        { listingId, appid: a.appid, nome: a.nome, preco, fonte: q > 0.5 ? "ajustado" : "steam", meuPreco: a.preco, mediana: sugestaoDe(h, "rapido")?.preco ?? null },
-      );
+      const r = await relistarAnuncio(depsRelistar(a), {
+        listingId,
+        appid: a.appid,
+        nome: a.nome,
+        preco,
+        fonte: q > 0.5 ? "ajustado" : "steam",
+        meuPreco: a.preco,
+        mediana: sugestaoDe(h, "rapido")?.preco ?? null,
+      });
       const b = a.row.querySelector<HTMLElement>(".sv-relistar");
       if (r.ok) {
         textoRelistar(a.row, r.precisaConfirmar ? tx().relistarOkConfirmar : tx().relistarOk, true);
@@ -178,6 +205,7 @@ async function principal(): Promise<void> {
       }
     } finally {
       relistando = false;
+      pendentes.terminou(listingId);
     }
   }
 
@@ -398,6 +426,7 @@ async function principal(): Promise<void> {
           definirIdioma(i);
           browser.storage.local.set({ idioma: i }).catch(() => undefined);
           redesenhar();
+          pendentes.desenhar();
         },
         perfil: () => perfil,
         aoEscolherPerfil: (p) => {
@@ -439,11 +468,13 @@ async function principal(): Promise<void> {
   // Perfil, idioma ou trava trocados no inventário: refaz as sugestões sem pedir de novo.
   browser.storage.onChanged.addListener((m, area) => {
     if (area !== "local") return;
+    if (pendentes.chave in m) void pendentes.carregar(); // outra aba relistou ou resolveu
     if ("semTrava" in m) semTrava = m.semTrava?.newValue === true;
     if ("idioma" in m) definirIdioma(lerIdioma(m.idioma?.newValue, browser.i18n.getUILanguage()));
     if ("perfil" in m || "idioma" in m) {
       if ("perfil" in m) perfil = lerPerfil(m.perfil?.newValue);
       redesenhar();
+      pendentes.desenhar();
       if (totaisFalharam) totais?.falhou();
       else atualizarTotais();
     }

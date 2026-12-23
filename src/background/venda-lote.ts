@@ -1,6 +1,6 @@
 /** Vende N ativos um a um, pelo ritmo da fila (SEL-01..04). */
 import type { Ativo } from "../core/tipos.ts";
-import { ErroFormato, ErroRede, ErroSessao, type ResultadoVenda } from "../steam/cliente.ts";
+import { ehAssetid, ErroFormato, ErroRede, ErroSessao, type ResultadoVenda } from "../steam/cliente.ts";
 import { ErroCancelado, ErroLimite, type Fila } from "./fila.ts";
 
 export interface ResumoLote {
@@ -99,7 +99,7 @@ export function validarPedidoLote(m: unknown): PedidoLote | null {
   if (!Array.isArray(x.ativos) || x.ativos.length === 0 || x.ativos.length > MAX_ATIVOS_LOTE) return null;
   const ativos: Ativo[] = [];
   for (const a of x.ativos as Record<string, unknown>[]) {
-    if (!a || typeof a.assetid !== "string" || !/^\d{1,15}$/.test(a.assetid)) return null;
+    if (!a || typeof a.assetid !== "string" || !ehAssetid(a.assetid)) return null;
     if (typeof a.appid !== "number" || !Number.isInteger(a.appid) || a.appid <= 0) return null;
     if (typeof a.contextid !== "string" || !/^\d{1,3}$/.test(a.contextid)) return null;
     ativos.push({ assetid: a.assetid, appid: a.appid, contextid: a.contextid, market_hash_name: "", marketable: true });
